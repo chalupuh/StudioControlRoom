@@ -29,6 +29,7 @@ const SUITES = [
   { file: 'selftest-codex.js',        label: 'codex tier (fake codex on PATH)' },
   { file: '../bench/bench-providers.test.js', label: 'bench provider routing' },
   { file: '../tools/sync-codex-agents.test.js', label: 'sync-codex-agents / check-config' },
+  { file: 'selftest-usage.js',          label: 'usage probe (fixtures, headroom, limited)' },
   { file: '../studio/usage.test.js', label: 'usage reducer (provider split)' },
 ];
 
