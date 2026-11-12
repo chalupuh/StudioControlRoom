@@ -40,8 +40,8 @@ const TIERS = {
 };
 // Which provider serves a tier (usage events carry this).
 const providerOf = (tier) => (tier === 'codex' ? 'openai' : TIERS[tier] && TIERS[tier].local ? 'ollama' : 'anthropic');
-// Escalation ladder when a stage fails its checks: retry once, then move up.
-// Codex sits between local retry and Sonnet (ADR 0004).
+// Compatibility fallback for legacy stages that have not yet declared a kind or
+// adopted a routing-table id prefix. Classified stages always use ladderFor().
 const LADDER = {
   'local-fast': ['local-fast', 'local', 'codex', 'sonnet'],
   local:        ['local', 'local', 'codex', 'sonnet'],
@@ -61,10 +61,28 @@ function loadRoutingTable() {
   for (const base of [REPO, process.cwd()]) {
     const modelFile = path.join(base, '.studio', 'models.json');
     try {
-      return JSON.parse(fs.readFileSync(modelFile, 'utf8')).routing || [];
-    } catch {}
+      const parsed = JSON.parse(fs.readFileSync(modelFile, 'utf8'));
+      return validateRoutingTable(parsed.routing, modelFile);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') continue;
+      throw new Error(`Invalid routing configuration at ${modelFile}: ${err.message}`);
+    }
   }
-  return [];
+  throw new Error('Routing configuration missing: expected .studio/models.json');
+}
+
+// .studio/models.json is an external configuration boundary. Do not let a typo
+// silently turn a cloud tier into an untracked failed attempt.
+function validateRoutingTable(routing, source = '.studio/models.json') {
+  if (!Array.isArray(routing) || !routing.length) throw new Error(`${source}: routing must be a non-empty array`);
+  return routing.map((entry, index) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error(`${source}: routing[${index}] must be an object`);
+    const { kinds, tiers, dynamic = [] } = entry;
+    if (!Array.isArray(kinds) || !kinds.length || !kinds.every(k => typeof k === 'string' && k.trim())) throw new Error(`${source}: routing[${index}].kinds must be non-empty strings`);
+    if (!Array.isArray(tiers) || !tiers.length || !tiers.every(t => typeof t === 'string' && TIERS[t])) throw new Error(`${source}: routing[${index}].tiers contains an unknown tier`);
+    if (!Array.isArray(dynamic) || !dynamic.every(t => typeof t === 'string' && tiers.includes(t) && !TIERS[t].local)) throw new Error(`${source}: routing[${index}].dynamic must contain cloud tiers from tiers`);
+    return { kinds: kinds.map(k => k.toLowerCase()), tiers: [...tiers], dynamic: [...dynamic] };
+  });
 }
 
 function matchStageKind(stage) {
@@ -82,33 +100,34 @@ function matchStageKind(stage) {
   return null;
 }
 
-function ladderFor(stage) {
-  const usg = _getUsage();
+function ladderFor(stage, usage = _getUsage()) {
+  if (!stage || typeof stage !== 'object') throw new Error('Invalid stage: expected an object');
   const table = loadRoutingTable();
   const kind = matchStageKind(stage);
   // Find matching routing entry
   if (kind) {
     for (const entry of table) {
       if ((entry.kinds || []).includes(kind)) {
-        const base = entry.tiers || [];
+        const base = entry.tiers;
         const dynamic = new Set(entry.dynamic || []);
-        // Build ladder: local tiers first in order, then dynamic cloud tiers sorted by headroom desc
-        const localTiers = base.filter(t => !dynamic.has(t));
+        // Preserve the configured local/static order. Only ⇄ cloud entries move.
+        const staticTiers = base.filter(t => !dynamic.has(t));
         const cloudTiers = base.filter(t => dynamic.has(t));
         // Sort dynamic cloud tiers by headroom descending (higher headroom first)
         cloudTiers.sort((a, b) => {
-          const ha = usg.headroom(providerOf(a));
-          const hb = usg.headroom(providerOf(b));
+          const ha = usage.headroom(providerOf(a));
+          const hb = usage.headroom(providerOf(b));
           return hb - ha; // descending
         });
-        // Skip limited cloud providers unless ALL cloud providers are limited
-        const limitedCloud = cloudTiers.filter(t => usg.limited(providerOf(t)));
-        const activeCloud = limitedCloud.length === cloudTiers.length ? cloudTiers : cloudTiers.filter(t => !usg.limited(providerOf(t)));
-        return [...localTiers, ...activeCloud];
+        // Skip limited cloud providers unless ALL cloud providers are limited.
+        // A skipped tier never reaches the attempt loop, so no failed attempt is recorded.
+        const allCloud = base.filter(t => !TIERS[t].local);
+        const everyCloudLimited = allCloud.length > 0 && allCloud.every(t => usage.limited(providerOf(t)));
+        const allowed = tier => TIERS[tier].local || everyCloudLimited || !usage.limited(providerOf(tier));
+        return [...staticTiers.filter(allowed), ...cloudTiers.filter(allowed)];
       }
     }
   }
-  // Fallback to static LADDER
   return LADDER[stage.tier || 'local'] || LADDER.local;
 }
 
@@ -723,7 +742,7 @@ function verify(stage, vars, res) {
   }
   if (stage.check) {
     const c = spawnSync(fill(stage.check, vars), { cwd: workdir(vars), shell: true, encoding: 'utf8', timeout: 600000 });
-    if (c.status !== 0) problems.push(`check failed: ${fill(stage.check, vars)}\n${(c.stdout + c.stderr).slice(-1200)}`);
+    if (c.status !== 0) problems.push(`check failed: ${fill(stage.check, vars)}\n${((c.stdout || '') + (c.stderr || '')).slice(-1200)}`);
   }
   // DoD: each heading must exist as a markdown heading (## ...) in the specified file.
   for (const entry of stage.dod || []) {
@@ -1099,6 +1118,7 @@ function advance(run) {
     }
     const rwTurns = stage.reworkMaxTurns || Math.min(stage.maxTurns || 25, 30);
     let localDown = false;
+    let routed = false;
     for (let attempt = 0; attempt < ladder.length && !done; attempt++) {
       const tierName = ladder[attempt];
       if (paused(stage.agent)) break;
@@ -1113,8 +1133,9 @@ function advance(run) {
         continue;
       }
       if (['sonnet', 'opus'].includes(tierName)) writePostmortem(run, stage);
-      ev({ type: 'start', agent: stage.agent, from: 'manager', task: `${stage.id} [${tierName}${attempt ? ', retry ' + attempt : ''}]`, tier: tierName, model: TIERS[tierName].model, cloud: !TIERS[tierName].local, routing: attempt === 0 ? routingLabel : undefined });
-      console.log(`▶ ${stage.id} → ${stage.agent} on ${tierName} (${TIERS[tierName].model})${attempt ? ' [attempt ' + (attempt + 1) + ']' : ''}${attempt === 0 ? '  routing: ' + routingLabel : ''}`);
+      ev({ type: 'start', agent: stage.agent, from: 'manager', task: `${stage.id} [${tierName}${attempt ? ', retry ' + attempt : ''}]`, tier: tierName, model: TIERS[tierName].model, cloud: !TIERS[tierName].local, routing: !routed ? routingLabel : undefined });
+      console.log(`▶ ${stage.id} → ${stage.agent} on ${tierName} (${TIERS[tierName].model})${attempt ? ' [attempt ' + (attempt + 1) + ']' : ''}${!routed ? '  routing: ' + routingLabel : ''}`);
+      routed = true;
       const before = treeSnapshot(workdir(vars));
       const t0 = Date.now();
       let res = hooks.runAgent(stage, tierName, vars, feedback, reworkNote, rwRec ? { rework: true, ...(TIERS[tierName].local ? { maxTurns: rwTurns } : {}) } : {});
@@ -1239,4 +1260,4 @@ if (require.main === module) {
 	} else console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 16).join('\n'));
 }
 
-module.exports = { gitState, changedSince, extractFindings, findingsFallback, reworkPrompt, CONTEXT_LIMIT_RX, advance, hooks, localTierEnv, isUsageLimit, adoptMisplacedReports, refreshStages, allowedToolsFor, DISALLOWED_TOOLS, unattendedRules, parseRunOutput, parseCodexOutput, runCodex, findCodex, isCliErrorResult, reworkTarget, DEFAULT_FAIL_REGEX, verify, resolveTeamLead, agentDefinition, treeSnapshot, mustChange, writePostmortem, checkRequires, fill, REPO, ladderFor, loadRoutingTable, matchStageKind, tierLabel, formatLadder, TIERS, providerOf };
+module.exports = { gitState, changedSince, extractFindings, findingsFallback, reworkPrompt, CONTEXT_LIMIT_RX, advance, hooks, localTierEnv, isUsageLimit, adoptMisplacedReports, refreshStages, allowedToolsFor, DISALLOWED_TOOLS, unattendedRules, parseRunOutput, parseCodexOutput, runCodex, findCodex, isCliErrorResult, reworkTarget, DEFAULT_FAIL_REGEX, verify, resolveTeamLead, agentDefinition, treeSnapshot, mustChange, writePostmortem, checkRequires, fill, REPO, ladderFor, loadRoutingTable, validateRoutingTable, matchStageKind, tierLabel, formatLadder, TIERS, providerOf };
