@@ -9,6 +9,10 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-recurring-'));
 process.env.STUDIO_HOME = HOME;
 process.env.STUDIO_LIMIT_MAX_WAITS = '3';
+// Pin usage so routing order does not depend on this machine's live provider headroom.
+const usage = require('./usage');
+usage.headroom = (p) => (p === 'anthropic' ? 90 : 50);
+usage.limited = () => false;
 const engine = require('./engine.js');
 engine.hooks.localReady = () => true; // no real Ollama check in tests
 
@@ -39,7 +43,8 @@ console.log('A. usage limits');
   check(sleeps.length === 2, 'waited once per limit hit');
   check(run.history.filter((h) => h.type === 'usage-limit').length === 2, 'limit waits recorded in history');
   check(run.history.filter((h) => h.ok === false).length === 0, 'limit hits are not counted as failed attempts');
-  check(run.history.filter((h) => h.ok === true).every((h) => h.tier === 'sonnet'), 'retried on the same tier (did not climb to opus)');
+  // 'review' routes via the HQ table (opus first, not the stage's legacy tier), so assert the retry stayed on the first routed tier.
+  check(new Set(run.history.filter((h) => h.ok === true).map((h) => h.tier)).size === 1, 'retried on the same tier (did not climb)');
 
   engine.hooks.runAgent = (stage, tier) => ({ tier, model: 'x', secs: 0, result: "You've hit your 5-hour limit", usageLimit: true });
   const run2 = { ...run, id: 'lim2', history: [], cursor: 0, status: 'running', limitWaits: 0 };
