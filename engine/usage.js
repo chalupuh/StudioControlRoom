@@ -20,18 +20,18 @@ function REPO_DIR() {
   return engine.REPO;
 }
 
-function readCache() {
+function readCache(cachePath = CACHE_PATH, now = Date.now()) {
   try {
-    const raw = fs.readFileSync(CACHE_PATH, 'utf8');
+    const raw = fs.readFileSync(cachePath, 'utf8');
     const c = JSON.parse(raw);
-    if (Date.now() - c.ts < CACHE_TTL) return c;
+    if (now - c.ts < CACHE_TTL) return c;
   } catch {}
   return null;
 }
 
-function writeCache(data) {
-  const entry = { ts: Date.now(), ...data };
-  try { fs.mkdirSync(path.dirname(CACHE_PATH), { recursive: true }); fs.writeFileSync(CACHE_PATH, JSON.stringify(entry)); } catch {}
+function writeCache(data, cachePath = CACHE_PATH, now = Date.now()) {
+  const entry = { ts: now, ...data };
+  try { fs.mkdirSync(path.dirname(cachePath), { recursive: true }); fs.writeFileSync(cachePath, JSON.stringify(entry)); } catch {}
 }
 
 // ---- Claude CLI lookup ----
@@ -123,7 +123,10 @@ function getCachedUsage(provider) {
 // headroom(provider) → number 0-100, how much budget is left (100 - max of two windows)
 // Returns 100 if no data available (assume fresh budget).
 function headroom(provider) {
-  const u = getCachedUsage(provider);
+  return headroomForUsage(getCachedUsage(provider));
+}
+
+function headroomForUsage(u) {
   if (!u) return 100;
   const fivePct = u.five ? u.five.pct : 0;
   const weekPct = u.week ? u.week.pct : 0;
@@ -133,11 +136,7 @@ function headroom(provider) {
 // limited(provider) → boolean
 // True when >=95% of either window is used, or a recent usage-limit error file exists.
 function limited(provider) {
-  const u = getCachedUsage(provider);
-  if (u) {
-    if (u.five && u.five.pct >= 95) return true;
-    if (u.week && u.week.pct >= 95) return true;
-  }
+  if (limitedForUsage(getCachedUsage(provider))) return true;
   // Check recent usage-limit error markers
   if (provider === 'anthropic') {
     // Anthropic usage limits are tracked by the engine's isUsageLimit pattern — no file cache.
@@ -154,12 +153,16 @@ function limited(provider) {
   return false;
 }
 
+function limitedForUsage(u) {
+  return !!(u && ((u.five && u.five.pct >= 95) || (u.week && u.week.pct >= 95)));
+}
+
 // ---- Test helpers (exported for unit tests, internal for runtime) ----
 // _probeClaudeRaw(cliOutput) → parsed windows from CLI stdout string
 function _probeClaudeRaw(cliOutput) {
   for (const line of cliOutput.split(/\r?\n/)) {
     if (!line.includes('rate_limit_event')) continue;
-    const parsed = JSON.parse(line);
+    let parsed; try { parsed = JSON.parse(line); } catch { continue; }
     const w = parsed.rate_limit_info?.unifiedWindows || {};
     return parseClaudeWindows(w);
   }
@@ -169,10 +172,14 @@ function _probeClaudeRaw(cliOutput) {
 // _probeCodexRaw(jsonlContent) → parsed windows from JSONL content string
 function _probeCodexRaw(jsonlContent) {
   const lines = jsonlContent.split(/\r?\n/).filter(l => l.includes('"rate_limits"'));
-  if (!lines.length) return null;
-  const rl = JSON.parse(lines[lines.length - 1]).payload.rate_limits;
-  const w = x => x ? { pct: Math.round(x.used_percent), reset: x.resets_at } : null;
-  return { five: w(rl.primary), week: w(rl.secondary), plan: rl.plan_type };
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const rl = JSON.parse(lines[i]).payload.rate_limits;
+      const w = x => x ? { pct: Math.round(x.used_percent), reset: x.resets_at } : null;
+      return { five: w(rl.primary), week: w(rl.secondary), plan: rl.plan_type };
+    } catch {}
+  }
+  return null;
 }
 
 // _setNow(fn) → temporarily override Date.now for cache TTL tests
@@ -183,6 +190,6 @@ Object.defineProperty(globalThis, '_usageNow', { get: () => _realNow });
 
 module.exports = {
   probeClaude, probeCodex, getCachedUsage, headroom, limited,
-  _probeClaudeRaw, _probeCodexRaw, readCache, writeCache,
+  _probeClaudeRaw, _probeCodexRaw, readCache, writeCache, headroomForUsage, limitedForUsage,
   CACHE_PATH, CACHE_TTL, parseClaudeWindows,
 };

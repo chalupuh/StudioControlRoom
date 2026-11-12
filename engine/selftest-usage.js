@@ -6,7 +6,7 @@ const path = require('path');
 const os = require('os');
 const {
   _probeClaudeRaw, _probeCodexRaw, parseClaudeWindows,
-  headroom, limited, readCache, writeCache, CACHE_TTL,
+  headroomForUsage, limitedForUsage, readCache, writeCache, CACHE_TTL,
 } = require('./usage');
 
 let pass = 0, fail = 0;
@@ -18,29 +18,13 @@ function assert(name, cond) {
 // ---- Fixtures ----
 const fixtureDir = path.join(os.tmpdir(), `usage-test-fixtures-${process.pid}`);
 fs.mkdirSync(fixtureDir, { recursive: true });
+const fixture = (name) => fs.readFileSync(path.join(__dirname, 'fixtures', 'usage', name), 'utf8');
 
 // Fixture: Claude CLI rate_limit_event output (normal usage: 45% five-hour, 30% weekly)
-const claudeNormal = JSON.stringify({
-  type: 'rate_limit_event',
-  rate_limit_info: {
-    unifiedWindows: {
-      five_hour: { utilization: 0.45, resetsAt: 1700000000 },
-      seven_day: { utilization: 0.30, resetsAt: 1700100000 },
-    },
-  },
-});
-const claudeStdout = 'some other log line\n' + claudeNormal + '\nmore output';
+const claudeStdout = fixture('claude-normal.stream-json');
 
 // Fixture: Claude CLI output at 96% (limited threshold)
-const claudeLimited = JSON.stringify({
-  type: 'rate_limit_event',
-  rate_limit_info: {
-    unifiedWindows: {
-      five_hour: { utilization: 0.96, resetsAt: 1700000000 },
-      seven_day: { utilization: 0.50, resetsAt: 1700100000 },
-    },
-  },
-});
+const claudeLimited = fixture('claude-limited.stream-json');
 
 // Fixture: Claude CLI with only weekly data
 const claudeWeeklyOnly = JSON.stringify({
@@ -56,29 +40,8 @@ const claudeWeeklyOnly = JSON.stringify({
 const claudeNoRateLimit = 'no rate info here\njust regular output\n';
 
 // Fixture: Codex JSONL session (normal: primary 40%, secondary 25%)
-const codexNormal = JSON.stringify({
-  type: 'message',
-  payload: {
-    rate_limits: {
-      primary: { used_percent: 40, resets_at: 1700000000 },
-      secondary: { used_percent: 25, resets_at: 1700100000 },
-      plan_type: 'plus',
-    },
-  },
-});
-const codexStdout = 'other jsonl line\n' + codexNormal + '\nfinal line\n';
-
-// Fixture: Codex JSONL at 97% (limited)
-const codexLimited = JSON.stringify({
-  type: 'message',
-  payload: {
-    rate_limits: {
-      primary: { used_percent: 97, resets_at: 1700000000 },
-      secondary: { used_percent: 60, resets_at: 1700100000 },
-      plan_type: 'pro',
-    },
-  },
-});
+const codexStdout = fixture('codex-rate-limits.jsonl');
+const [codexNormal, codexLimited] = codexStdout.trim().split(/\r?\n/);
 
 // ---- Test 1: Claude probe parsing — normal usage ----
 {
@@ -109,7 +72,7 @@ const codexLimited = JSON.stringify({
 
 // ---- Test 5: Codex probe parsing — normal usage ----
 {
-  const r = _probeCodexRaw(codexStdout);
+  const r = _probeCodexRaw(codexNormal);
   assert('codex five pct = 40', r && r.five && r.five.pct === 40);
   assert('codex week pct = 25', r && r.week && r.week.pct === 25);
   assert('codex plan preserved', r && r.plan === 'plus');
@@ -151,7 +114,7 @@ const codexLimited = JSON.stringify({
   const r = _probeClaudeRaw(claudeStdout);
   const fivePct = r.five.pct; // 45
   const weekPct = r.week.pct; // 30
-  const hr = Math.max(0, 100 - Math.max(fivePct, weekPct));
+  const hr = headroomForUsage(r);
   assert('headroom normal = 55', hr === 55);
 }
 
@@ -160,52 +123,46 @@ const codexLimited = JSON.stringify({
   const r = _probeClaudeRaw(claudeLimited);
   const fivePct = r.five.pct; // 96
   const weekPct = r.week.pct; // 50
-  const hr = Math.max(0, 100 - Math.max(fivePct, weekPct));
+  const hr = headroomForUsage(r);
   assert('headroom limited = 4', hr === 4);
 }
 
 // ---- Test 11: limited detection — 96% five-hour ----
 {
   const r = _probeClaudeRaw(claudeLimited);
-  const isLimited = (r.five && r.five.pct >= 95) || (r.week && r.week.pct >= 95);
+  const isLimited = limitedForUsage(r);
   assert('96% five-hour triggers limited', isLimited === true);
 }
 
 // ---- Test 12: limited detection — 80% weekly only (not limited) ----
 {
   const r = _probeClaudeRaw(claudeWeeklyOnly);
-  const isLimited = (r.five && r.five.pct >= 95) || (r.week && r.week.pct >= 95);
+  const isLimited = limitedForUsage(r);
   assert('80% weekly does not trigger limited', isLimited === false);
 }
 
 // ---- Test 13: cache read/write roundtrip ----
 {
   const testCache = path.join(fixtureDir, 'cache-test.json');
-  // Simulate writeCache with our temp path
   const testData = { anthropic: { five: { pct: 42, reset: 999 }, week: { pct: 20, reset: 888 } } };
-  const entry = { ts: Date.now(), ...testData };
-  fs.writeFileSync(testCache, JSON.stringify(entry));
-  const read = JSON.parse(fs.readFileSync(testCache, 'utf8'));
+  const now = Date.now();
+  writeCache(testData, testCache, now);
+  const read = readCache(testCache, now);
   assert('cache roundtrip preserves data', read.anthropic.five.pct === 42 && read.anthropic.week.pct === 20);
-  assert('cache timestamp is recent', Date.now() - read.ts < 10000);
+  assert('cache timestamp is recent', read.ts === now);
 }
 
 // ---- Test 14: cache TTL expiry ----
 {
   const testCache = path.join(fixtureDir, 'cache-expired.json');
   // Write a cache with old timestamp (20 min ago, beyond 10 min TTL)
-  const entry = { ts: Date.now() - 20 * 60 * 1000, anthropic: { five: { pct: 10 } } };
-  fs.writeFileSync(testCache, JSON.stringify(entry));
-  const read = JSON.parse(fs.readFileSync(testCache, 'utf8'));
-  const expired = Date.now() - read.ts >= CACHE_TTL;
-  assert('cache 20 min old is expired', expired === true);
+  const now = Date.now();
+  writeCache({ anthropic: { five: { pct: 10 } } }, testCache, now - 20 * 60 * 1000);
+  assert('cache 20 min old is expired', readCache(testCache, now) === null);
 
   // Write a fresh cache (5 min ago, within TTL)
-  const entry2 = { ts: Date.now() - 5 * 60 * 1000, openai: { five: { pct: 50 } } };
-  fs.writeFileSync(testCache, JSON.stringify(entry2));
-  const read2 = JSON.parse(fs.readFileSync(testCache, 'utf8'));
-  const fresh = Date.now() - read2.ts < CACHE_TTL;
-  assert('cache 5 min old is fresh', fresh === true);
+  writeCache({ openai: { five: { pct: 50 } } }, testCache, now - 5 * 60 * 1000);
+  assert('cache 5 min old is fresh', readCache(testCache, now).openai.five.pct === 50);
 }
 
 // ---- Test 15: codex-limited.json detection ----

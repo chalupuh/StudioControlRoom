@@ -49,6 +49,80 @@ const LADDER = {
   sonnet:       ['sonnet', 'opus'],
   opus:         ['opus'],
 };
+// ---- Usage-aware routing (Sprint 3k) ----
+// ladderFor(stage) resolves the tier ladder from HQ's routing table,
+// ordering ⇄ (dynamic) cloud entries by headroom at runtime,
+// and skipping limited providers unless every cloud provider is limited.
+// Lazy-require usage to avoid circular dependency (usage.js requires engine.REPO).
+function _getUsage() { return require('./usage'); }
+
+function loadRoutingTable() {
+  // Try REPO first, then CWD (handles worktree layouts where REPO resolution differs)
+  for (const base of [REPO, process.cwd()]) {
+    const modelFile = path.join(base, '.studio', 'models.json');
+    try {
+      return JSON.parse(fs.readFileSync(modelFile, 'utf8')).routing || [];
+    } catch {}
+  }
+  return [];
+}
+
+function matchStageKind(stage) {
+  // Explicit kind field wins
+  if (stage.kind && typeof stage.kind === 'string') return stage.kind;
+  // Fallback: try prefix match on stage.id against routing kinds
+  const table = loadRoutingTable();
+  const id = String(stage.id || '').toLowerCase();
+  for (const entry of table) {
+    for (const kind of entry.kinds || []) {
+      if (id.startsWith(kind.toLowerCase())) return kind;
+    }
+  }
+  // Default: infer from tier
+  return null;
+}
+
+function ladderFor(stage) {
+  const usg = _getUsage();
+  const table = loadRoutingTable();
+  const kind = matchStageKind(stage);
+  // Find matching routing entry
+  if (kind) {
+    for (const entry of table) {
+      if ((entry.kinds || []).includes(kind)) {
+        const base = entry.tiers || [];
+        const dynamic = new Set(entry.dynamic || []);
+        // Build ladder: local tiers first in order, then dynamic cloud tiers sorted by headroom desc
+        const localTiers = base.filter(t => !dynamic.has(t));
+        const cloudTiers = base.filter(t => dynamic.has(t));
+        // Sort dynamic cloud tiers by headroom descending (higher headroom first)
+        cloudTiers.sort((a, b) => {
+          const ha = usg.headroom(providerOf(a));
+          const hb = usg.headroom(providerOf(b));
+          return hb - ha; // descending
+        });
+        // Skip limited cloud providers unless ALL cloud providers are limited
+        const limitedCloud = cloudTiers.filter(t => usg.limited(providerOf(t)));
+        const activeCloud = limitedCloud.length === cloudTiers.length ? cloudTiers : cloudTiers.filter(t => !usg.limited(providerOf(t)));
+        return [...localTiers, ...activeCloud];
+      }
+    }
+  }
+  // Fallback to static LADDER
+  return LADDER[stage.tier || 'local'] || LADDER.local;
+}
+
+// Format tier entry for logging: "local" or "codex(78%)"
+function tierLabel(tier) {
+  const prov = providerOf(tier);
+  if (prov === 'ollama') return tier;
+  const hr = _getUsage().headroom(prov);
+  return `${tier}(${hr}%)`;
+}
+
+function formatLadder(ladder) {
+  return ladder.map(tierLabel).join(', ');
+}
 
 const now = () => new Date().toISOString();
 const ev = (obj) => { try { fs.appendFileSync(path.join(REPO, '.studio', 'events.jsonl'), JSON.stringify({ ts: Date.now(), ...obj }) + '\n'); } catch {} };
@@ -993,7 +1067,8 @@ function advance(run) {
     }
     // Ladder attempts are counted per advance() call: `resume` starts the ladder afresh (a human decided to retry),
     // so a stage blocked on every tier gets at most one full ladder per resume, never more within a single call.
-    const ladder = LADDER[stage.tier || 'local'];
+    const ladder = ladderFor(stage);
+    const routingLabel = formatLadder(ladder);
     let feedback = null, done = false, reworked = false;
     const cwd = workdir(vars);
     // A rework record is addressed to this stage when it is the rework target (builder side).
@@ -1038,8 +1113,8 @@ function advance(run) {
         continue;
       }
       if (['sonnet', 'opus'].includes(tierName)) writePostmortem(run, stage);
-      ev({ type: 'start', agent: stage.agent, from: 'manager', task: `${stage.id} [${tierName}${attempt ? ', retry ' + attempt : ''}]`, tier: tierName, model: TIERS[tierName].model, cloud: !TIERS[tierName].local });
-      console.log(`▶ ${stage.id} → ${stage.agent} on ${tierName} (${TIERS[tierName].model})${attempt ? ' [attempt ' + (attempt + 1) + ']' : ''}`);
+      ev({ type: 'start', agent: stage.agent, from: 'manager', task: `${stage.id} [${tierName}${attempt ? ', retry ' + attempt : ''}]`, tier: tierName, model: TIERS[tierName].model, cloud: !TIERS[tierName].local, routing: attempt === 0 ? routingLabel : undefined });
+      console.log(`▶ ${stage.id} → ${stage.agent} on ${tierName} (${TIERS[tierName].model})${attempt ? ' [attempt ' + (attempt + 1) + ']' : ''}${attempt === 0 ? '  routing: ' + routingLabel : ''}`);
       const before = treeSnapshot(workdir(vars));
       const t0 = Date.now();
       let res = hooks.runAgent(stage, tierName, vars, feedback, reworkNote, rwRec ? { rework: true, ...(TIERS[tierName].local ? { maxTurns: rwTurns } : {}) } : {});
@@ -1164,4 +1239,4 @@ if (require.main === module) {
 	} else console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 16).join('\n'));
 }
 
-module.exports = { gitState, changedSince, extractFindings, findingsFallback, reworkPrompt, CONTEXT_LIMIT_RX, advance, hooks, localTierEnv, isUsageLimit, adoptMisplacedReports, refreshStages, allowedToolsFor, DISALLOWED_TOOLS, unattendedRules, parseRunOutput, parseCodexOutput, runCodex, findCodex, isCliErrorResult, reworkTarget, DEFAULT_FAIL_REGEX, verify, resolveTeamLead, agentDefinition, treeSnapshot, mustChange, writePostmortem, checkRequires, fill, REPO };
+module.exports = { gitState, changedSince, extractFindings, findingsFallback, reworkPrompt, CONTEXT_LIMIT_RX, advance, hooks, localTierEnv, isUsageLimit, adoptMisplacedReports, refreshStages, allowedToolsFor, DISALLOWED_TOOLS, unattendedRules, parseRunOutput, parseCodexOutput, runCodex, findCodex, isCliErrorResult, reworkTarget, DEFAULT_FAIL_REGEX, verify, resolveTeamLead, agentDefinition, treeSnapshot, mustChange, writePostmortem, checkRequires, fill, REPO, ladderFor, loadRoutingTable, matchStageKind, tierLabel, formatLadder, TIERS, providerOf };

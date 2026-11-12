@@ -31,6 +31,7 @@ const SUITES = [
   { file: '../tools/sync-codex-agents.test.js', label: 'sync-codex-agents / check-config' },
   { file: 'selftest-usage.js',          label: 'usage probe (fixtures, headroom, limited)' },
   { file: '../studio/usage.test.js', label: 'usage reducer (provider split)' },
+  { file: 'selftest-routing.js',      label: 'usage-aware routing (ladderFor, headroom ordering, limited skip)' },
 ];
 
 let anyFailed = false;
