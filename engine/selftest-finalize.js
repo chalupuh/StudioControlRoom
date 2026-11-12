@@ -76,6 +76,18 @@ const reset = () => { try { fs.unlinkSync(rp); } catch {} };
   check(p.sessionId === 'abc' && p.hitTurnCap, 'session id parsed from CLI output');
 }
 
+// 6. The routing label belongs on the first real start, even when both local tiers skip.
+{
+  const eventsFile = path.join(HOME, '.studio', 'events.jsonl');
+  try { fs.unlinkSync(eventsFile); } catch {}
+  engine.hooks.localReady = () => false;
+  engine.hooks.runAgent = (stage, tier) => ({ tier, model: 'cloud', secs: 1, turns: 1, result: 'done' });
+  const run = mkRun('f5', { id: 'build#1', kind: 'build', type: 'agent', agent: 'backend-dev', tier: 'local', task: 'build', expect: [] });
+  quiet(() => engine.advance(run));
+  const starts = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.type === 'start');
+  check(starts.length === 1 && /^local, local, \w+\(\d+%\), \w+\(\d+%\)$/.test(starts[0].routing || ''), 'first actual start records the full routing order after local skips');
+}
+
 fs.rmSync(HOME, { recursive: true, force: true });
 if (fails) { console.error(`${fails} finalize test(s) failed`); process.exit(1); }
 console.log('finalize tests passed');

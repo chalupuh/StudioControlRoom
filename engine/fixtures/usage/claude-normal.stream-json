@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init"}
+{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.45,"resetsAt":1700000000},"seven_day":{"utilization":0.30,"resetsAt":1700100000}}}}

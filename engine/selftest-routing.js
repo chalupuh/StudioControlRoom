@@ -4,7 +4,6 @@
 
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const engine = require('./engine');
 const usage = require('./usage');
 
@@ -135,14 +134,9 @@ function restoreModels() {
 {
   saveModels();
   writeModels({ routing: [] }); // empty routing table
-  mockHeadroomLimited({ anthropic: 50, openai: 50 }, {});
   try {
-    const stage = { id: 'some-stage', kind: 'unknown-kind', tier: 'local' };
-    const ladder = engine.ladderFor(stage);
-    assert('empty table: falls back to LADDER.local', ladder.length === 4);
-    assert('empty table: local, local, codex, sonnet', ladder[0] === 'local' && ladder[1] === 'local' && ladder[2] === 'codex' && ladder[3] === 'sonnet');
+    assert('empty routing table is rejected', (() => { try { engine.ladderFor({ id: 'some-stage', kind: 'build' }); return false; } catch (err) { return /routing must be a non-empty array/.test(err.message); } })());
   } finally {
-    restoreHeadroomLimited();
     restoreModels();
   }
 }
@@ -151,14 +145,9 @@ function restoreModels() {
 {
   saveModels();
   try { fs.unlinkSync(modelsFile); } catch {}
-  mockHeadroomLimited({ anthropic: 50, openai: 50 }, {});
   try {
-    const stage = { id: 'any-stage', tier: 'codex' };
-    const ladder = engine.ladderFor(stage);
-    assert('missing file: falls back to LADDER.codex', ladder.length === 2);
-    assert('missing file: codex, sonnet', ladder[0] === 'codex' && ladder[1] === 'sonnet');
+    assert('missing routing table is rejected', (() => { try { engine.ladderFor({ id: 'any-stage', kind: 'build' }); return false; } catch (err) { return /Routing configuration missing/.test(err.message); } })());
   } finally {
-    restoreHeadroomLimited();
     restoreModels();
   }
 }
@@ -262,11 +251,15 @@ function restoreModels() {
 {
   mockHeadroomLimited({ anthropic: 50, openai: 50 }, {});
   try {
-    const stage = { id: 'xyz-unique', kind: 'nonexistent', tier: 'sonnet' };
-    const ladder = engine.ladderFor(stage);
-    assert('unknown kind: falls back to LADDER.sonnet', ladder.length === 2);
-    assert('unknown kind: sonnet, opus', ladder[0] === 'sonnet' && ladder[1] === 'opus');
+    const ladder = engine.ladderFor({ id: 'xyz-unique', kind: 'nonexistent', tier: 'sonnet' });
+    assert('unknown kind falls back to the legacy sonnet ladder', ladder.join(',') === 'sonnet,opus');
   } finally { restoreHeadroomLimited(); }
+}
+
+// Configuration comes from disk: reject malformed entries at that boundary.
+{
+  assert('invalid tier is rejected', (() => { try { engine.validateRoutingTable([{ kinds: ['build'], tiers: ['unknown'] }]); return false; } catch (err) { return /unknown tier/.test(err.message); } })());
+  assert('local dynamic tier is rejected', (() => { try { engine.validateRoutingTable([{ kinds: ['build'], tiers: ['local'], dynamic: ['local'] }]); return false; } catch (err) { return /dynamic/.test(err.message); } })());
 }
 
 // ---- Test 20: Single limited cloud provider — removed from dynamic ----

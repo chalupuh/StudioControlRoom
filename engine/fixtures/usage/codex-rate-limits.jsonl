@@ -1,0 +1,2 @@
+{"type":"message","payload":{"rate_limits":{"primary":{"used_percent":40,"resets_at":1700000000},"secondary":{"used_percent":25,"resets_at":1700100000},"plan_type":"plus"}}}
+{"type":"message","payload":{"rate_limits":{"primary":{"used_percent":97,"resets_at":1700200000},"secondary":{"used_percent":60,"resets_at":1700300000},"plan_type":"pro"}}}
