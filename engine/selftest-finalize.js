@@ -3,6 +3,10 @@
 const fs = require('fs'), os = require('os'), path = require('path');
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-finalize-'));
 process.env.STUDIO_HOME = HOME;
+// Pin usage so routing order does not depend on this machine's live provider headroom.
+const usage = require('./usage');
+usage.headroom = (p) => (p === 'openai' ? 90 : 50);
+usage.limited = () => false;
 const engine = require('./engine.js');
 
 let fails = 0;
