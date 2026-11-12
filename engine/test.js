@@ -31,6 +31,7 @@ const SUITES = [
   { file: '../bench/bench-providers.test.js', label: 'bench provider routing' },
   { file: '../tools/sync-codex-agents.test.js', label: 'sync-codex-agents / check-config' },
   { file: '../studio/usage.test.js', label: 'usage reducer (provider split)' },
+  { file: 'selftest-inbox.js', label: 'inbox summary (inboxItems, staleness, exclusions)' },
 ];
 
 let anyFailed = false;

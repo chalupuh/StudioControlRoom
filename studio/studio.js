@@ -575,6 +575,11 @@ function serve(port = MACHINE.controlRoom.port) {
         }
         return json(res, { ok: true });
       }
+      if (p === '/api/inbox' && m === 'GET') {
+        const runs = listRuns();
+        const { inboxItems } = require('../engine/inbox.js');
+        return json(res, { items: inboxItems(runs) });
+      }
       if (p === '/api/file' && m === 'GET') {
         // gate links carry absolute {{home}} paths; resolveDocPath maps those inside HQ to docs/… and refuses the rest
         const full = require('./filepath.js').resolveDocPath(url.searchParams.get('path') || '', REPO);
