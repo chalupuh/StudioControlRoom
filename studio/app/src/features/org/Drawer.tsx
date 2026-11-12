@@ -35,7 +35,6 @@ export function Drawer({ id, state, live, depts, now, onClose }: {
     };
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('keydown', onKey); opener?.focus?.(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only (re)bind when the opened agent changes
   }, [id]);
 
   return (

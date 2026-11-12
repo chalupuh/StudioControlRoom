@@ -8,6 +8,13 @@ export default [
     files: ['src/**/*.ts', 'src/**/*.tsx'],
     languageOptions: {
       parser: tsParser,
+      globals: {
+        React: 'readonly', window: 'readonly', document: 'readonly', fetch: 'readonly', confirm: 'readonly',
+        setInterval: 'readonly', clearInterval: 'readonly', setTimeout: 'readonly', requestAnimationFrame: 'readonly',
+        cancelAnimationFrame: 'readonly', EventSource: 'readonly', Image: 'readonly', ResizeObserver: 'readonly',
+        HTMLDivElement: 'readonly', HTMLElement: 'readonly', KeyboardEvent: 'readonly', MouseEvent: 'readonly',
+        WheelEvent: 'readonly', TouchEvent: 'readonly', MediaQueryListEvent: 'readonly',
+      },
       parserOptions: {
         ecmaVersion: 2022,
         sourceType: 'module',

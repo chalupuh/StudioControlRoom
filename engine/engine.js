@@ -649,7 +649,7 @@ function verify(stage, vars, res) {
   }
   if (stage.check) {
     const c = spawnSync(fill(stage.check, vars), { cwd: workdir(vars), shell: true, encoding: 'utf8', timeout: 600000 });
-    if (c.status !== 0) problems.push(`check failed: ${fill(stage.check, vars)}\n${(c.stdout + c.stderr).slice(-1200)}`);
+    if (c.status !== 0) problems.push(`check failed: ${fill(stage.check, vars)}\n${(String(c.stdout || '') + String(c.stderr || '')).slice(-1200)}`);
   }
   // DoD: each heading must exist as a markdown heading (## ...) in the specified file.
   for (const entry of stage.dod || []) {
@@ -968,7 +968,7 @@ function advance(run) {
 
     if (stage.type === 'script') {
       const c = spawnSync(fill(stage.run, vars), { cwd: workdir(vars), shell: true, encoding: 'utf8' });
-      run.history.push({ stage: stage.id, type: 'script', ok: c.status === 0, at: now(), out: (c.stdout + c.stderr).slice(-500) });
+      run.history.push({ stage: stage.id, type: 'script', ok: c.status === 0, at: now(), out: (String(c.stdout || '') + String(c.stderr || '')).slice(-500) });
       if (c.status !== 0) { run.status = 'blocked'; run.blockedReason = `script ${stage.id} failed`; writePostmortem(run, stage); save(run); return; }
       run.cursor++; save(run); continue;
     }

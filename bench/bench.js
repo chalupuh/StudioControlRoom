@@ -188,7 +188,7 @@ function runNodeTests(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-'));
   for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), content);
   const r = spawnSync(process.execPath, ['--test', ...Object.keys(files).filter((f) => f.endsWith('.test.mjs'))], { cwd: dir, encoding: 'utf8', timeout: 60000 });
-  return { pass: r.status === 0, out: (r.stdout + r.stderr).slice(-1500) };
+  return { pass: r.status === 0, out: (String(r.stdout || '') + String(r.stderr || '')).slice(-1500) };
 }
 
 // ---------- automatic checks ----------

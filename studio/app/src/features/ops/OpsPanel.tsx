@@ -34,7 +34,6 @@ function usePoll<T>(fn: () => Promise<T>, ms: number, visibleOnly = false) {
     const vis = () => { if (!document.hidden) tick(); };
     if (visibleOnly) document.addEventListener('visibilitychange', vis);
     return () => { stop = true; clearInterval(t); document.removeEventListener('visibilitychange', vis); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- fn is a stable api call
   }, [ms, visibleOnly]);
   return { data, error, loading };
 }
