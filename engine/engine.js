@@ -1161,6 +1161,17 @@ if (require.main === module) {
 		else if (fs.existsSync(RUNS)) for (const f of fs.readdirSync(RUNS).filter((f) => f.endsWith('.json'))) { const r = load(f.replace('.json', '')); console.log(`${r.id.padEnd(40)} ${r.status.padEnd(13)} at ${r.stages[r.cursor]?.id || '(end)'}`); }
 	} else if (cmd === 'pipelines') {
 		for (const f of fs.readdirSync(PIPES)) { const p = JSON.parse(fs.readFileSync(path.join(PIPES, f), 'utf8')); console.log(`${f.replace('.json', '').padEnd(14)} ${p.description}  [vars: ${(p.required || []).join(', ')}]`); }
+	} else if (cmd === 'close') {
+		const run = load(rest[0]);
+		if (run.status === 'running') { console.error(`refusing to close running run ${rest[0]}`); process.exit(1); }
+		const bak = runFile(rest[0]) + '.bak-close';
+		fs.copyFileSync(runFile(rest[0]), bak);
+		run.status = 'closed';
+		run.closedNote = rest[1] || '';
+		run.closedAt = now();
+		save(run);
+		ev({ type: 'progress', agent: 'owner', pct: 100, status: 'closed', message: `Run closed: ${run.closedNote}` });
+		console.log(`Run ${rest[0]} closed.`);
 	} else console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 16).join('\n'));
 }
 

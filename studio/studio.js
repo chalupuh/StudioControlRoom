@@ -549,6 +549,17 @@ function serve(port = MACHINE.controlRoom.port) {
         const r = require('./supervisor').resumeRun({ HOME, DIR, engine: ENGINE }, runId);
         return json(res, r.body, r.code);
       }
+      if (m === 'POST' && (mt = p.match(/^\/api\/runs\/([^/]+)\/close$/))) {
+        const runId = decodeURIComponent(mt[1]);
+        if (!/^[\w-]+$/.test(runId)) return json(res, { error: 'invalid run id' }, 400);
+        const b = await readBody(req);
+        const note = typeof b.note === 'string' ? b.note.slice(0, 2000) : '';
+        const run = readJson(path.join(RUNS, runId + '.json'), null);
+        if (!run) return json(res, { error: 'run not found' }, 404);
+        if (run.status === 'running') return json(res, { error: 'run is running' }, 409);
+        spawnEngine(['close', runId, note], runId);
+        return json(res, { ok: true });
+      }
       if (p === '/api/file' && m === 'GET') {
         // gate links carry absolute {{home}} paths; resolveDocPath maps those inside HQ to docs/… and refuses the rest
         const full = require('./filepath.js').resolveDocPath(url.searchParams.get('path') || '', REPO);
