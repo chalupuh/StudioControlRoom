@@ -1162,10 +1162,18 @@ if (require.main === module) {
 	} else if (cmd === 'pipelines') {
 		for (const f of fs.readdirSync(PIPES)) { const p = JSON.parse(fs.readFileSync(path.join(PIPES, f), 'utf8')); console.log(`${f.replace('.json', '').padEnd(14)} ${p.description}  [vars: ${(p.required || []).join(', ')}]`); }
 	} else if (cmd === 'close') {
+		if (!/^[\w-]+$/.test(rest[0] || '')) { console.error('invalid run id'); process.exit(1); }
 		const run = load(rest[0]);
 		if (run.status === 'running') { console.error(`refusing to close running run ${rest[0]}`); process.exit(1); }
+		if (run.status === 'closed') { console.error(`run ${rest[0]} is already closed`); process.exit(1); }
 		const bak = runFile(rest[0]) + '.bak-close';
-		fs.copyFileSync(runFile(rest[0]), bak);
+		// COPYFILE_EXCL makes backup creation the close-operation lock: a second close
+		// cannot overwrite the original snapshot while the first process is saving.
+		try { fs.copyFileSync(runFile(rest[0]), bak, fs.constants.COPYFILE_EXCL); }
+		catch (e) {
+			if (e && e.code === 'EEXIST') { console.error(`run ${rest[0]} is already closed or closing`); process.exit(1); }
+			throw e;
+		}
 		run.status = 'closed';
 		run.closedNote = rest[1] || '';
 		run.closedAt = now();

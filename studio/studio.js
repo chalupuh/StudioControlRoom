@@ -553,11 +553,26 @@ function serve(port = MACHINE.controlRoom.port) {
         const runId = decodeURIComponent(mt[1]);
         if (!/^[\w-]+$/.test(runId)) return json(res, { error: 'invalid run id' }, 400);
         const b = await readBody(req);
-        const note = typeof b.note === 'string' ? b.note.slice(0, 2000) : '';
+        if (b.note != null && (typeof b.note !== 'string' || b.note.length > 2000)) return json(res, { error: 'note must be a string up to 2000 characters' }, 400);
+        const note = b.note || '';
         const run = readJson(path.join(RUNS, runId + '.json'), null);
         if (!run) return json(res, { error: 'run not found' }, 404);
         if (run.status === 'running') return json(res, { error: 'run is running' }, 409);
-        spawnEngine(['close', runId, note], runId);
+        if (run.status === 'closed') return json(res, { error: 'run is already closed' }, 409);
+        const closeLock = path.join(RUNS, runId + '.close.lock');
+        let lock;
+        try { lock = fs.openSync(closeLock, 'wx'); }
+        catch (e) { if (e && e.code === 'EEXIST') return json(res, { error: 'run is already closing' }, 409); throw e; }
+        fs.closeSync(lock);
+        try {
+          const child = spawnEngine(['close', runId, note], runId);
+          const release = () => { try { fs.unlinkSync(closeLock); } catch {} };
+          child.once('exit', release);
+          child.once('error', release);
+        } catch {
+          try { fs.unlinkSync(closeLock); } catch {}
+          return json(res, { error: 'could not start close' }, 500);
+        }
         return json(res, { ok: true });
       }
       if (p === '/api/file' && m === 'GET') {
