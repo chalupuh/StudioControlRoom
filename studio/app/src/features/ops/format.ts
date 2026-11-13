@@ -1,6 +1,9 @@
 // Pure helpers for the ops view.
 import type { RunSummary, Provider, ProviderUsage } from '../../api';
 
+/** Threshold for stale detection: 24 hours. */
+export const STALE_MS = 24 * 60 * 60 * 1000;
+
 export function fmtDuration(ms: number): string {
   if (!isFinite(ms) || ms < 0) return '–';
   const s = Math.floor(ms / 1000);
@@ -42,3 +45,51 @@ export function isEscalation(run: RunSummary, a: RunSummary['attempts'][number])
 }
 
 export const needsOwner = (r: RunSummary) => r.status === 'waiting-gate' || r.status === 'blocked';
+
+/**
+ * Check whether a blocked / gate run is stale (older than STALE_MS)
+ * and a newer run exists on the same pipeline slug.
+ */
+export function isStale(run: RunSummary, allRuns: RunSummary[], now: number): boolean {
+  if (run.status !== 'waiting-gate' && run.status !== 'blocked') return false;
+  const age = now - Date.parse(run.updated);
+  if (age <= STALE_MS) return false;
+  const slug = run.vars?.slug;
+  if (!slug) return false;
+  return allRuns.some(
+    (other) =>
+      other.id !== run.id &&
+      other.vars?.slug === slug &&
+      Date.parse(other.created) > Date.parse(run.created),
+  );
+}
+
+/** Classify a run's inbox kind: 'gate', 'blocked', or 'stale'. */
+export function inboxKind(run: RunSummary, allRuns: RunSummary[], now: number): 'gate' | 'blocked' | 'stale' {
+  if (isStale(run, allRuns, now)) return 'stale';
+  if (run.status === 'waiting-gate') return 'gate';
+  return 'blocked';
+}
+
+/** Derive a one-sentence "why" for the card from the run's state. */
+export function inboxWhy(run: RunSummary): string {
+  if (run.status === 'waiting-gate' && run.gate) {
+    return `Ready for your review: ${run.gate.title}`;
+  }
+  if (run.status === 'blocked') {
+    const failed = run.attempts.filter((a) => !a.ok && a.problems?.length);
+    const reason = run.blockedReason ?? 'No reason recorded.';
+    if (failed.length > 0) {
+      return `Blocked after ${failed.length} failed attempt${failed.length === 1 ? '' : 's'} — ${reason}`;
+    }
+    return `Blocked: ${reason}`;
+  }
+  return 'Needs attention';
+}
+
+/** Derive a recommendation sentence for the card. */
+export function inboxRecommendation(run: RunSummary): string {
+  if (run.status === 'waiting-gate') return 'Review the output, then approve or reject.';
+  if (run.status === 'blocked') return 'Hand off to Claude for investigation, or close if no longer needed.';
+  return '';
+}

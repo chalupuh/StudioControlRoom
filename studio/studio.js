@@ -575,6 +575,15 @@ function serve(port = MACHINE.controlRoom.port) {
         }
         return json(res, { ok: true });
       }
+      if (m === 'POST' && (mt = p.match(/^\/api\/runs\/([^/]+)\/hand-to-claude$/))) {
+        const runId = decodeURIComponent(mt[1]);
+        if (!/^[\w-]+$/.test(runId)) return json(res, { error: 'invalid run id' }, 400);
+        const run = readJson(path.join(RUNS, runId + '.json'), null);
+        if (!run) return json(res, { error: 'run not found' }, 404);
+        if (run.status !== 'blocked') return json(res, { error: 'run is not blocked' }, 409);
+        append({ type: 'progress', agent: 'manager', message: `Hand-off requested for ${runId} (owner asked Claude to investigate)` });
+        return json(res, { ok: true });
+      }
       if (p === '/api/inbox' && m === 'GET') {
         const runs = listRuns();
         const { inboxItems } = require('../engine/inbox.js');
