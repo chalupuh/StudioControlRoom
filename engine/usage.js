@@ -137,6 +137,12 @@ function headroomForUsage(u) {
 // True when >=95% of either window is used, or a recent usage-limit error file exists.
 function limited(provider) {
   if (limitedForUsage(getCachedUsage(provider))) return true;
+  // Runtime limit markers are written by the engine when a provider rejects an
+  // attempt.  They bridge the gap until the next usage probe observes the reset.
+  try {
+    const limits = JSON.parse(fs.readFileSync(path.join(REPO_DIR(), '.studio', 'provider-limits.json'), 'utf8'));
+    if (Number(limits[provider]?.until) > Date.now()) return true;
+  } catch {}
   // Check recent usage-limit error markers
   if (provider === 'anthropic') {
     // Anthropic usage limits are tracked by the engine's isUsageLimit pattern — no file cache.
@@ -151,6 +157,29 @@ function limited(provider) {
     } catch {}
   }
   return false;
+}
+
+function resetTimestamp(usage) {
+  const resets = [usage?.five?.reset, usage?.week?.reset]
+    .map((value) => typeof value === 'number' ? (value < 1e12 ? value * 1000 : value) : Date.parse(value))
+    .filter((value) => Number.isFinite(value) && value > Date.now());
+  return resets.length ? Math.min(...resets) : 0;
+}
+
+// Mark a provider unavailable until the reset advertised by its last probe.
+// The fallback is deliberately bounded: CLIs do not always include reset data.
+function markLimited(provider, fallbackMs = 60 * 60 * 1000) {
+  if (!['anthropic', 'openai'].includes(provider)) return 0;
+  const until = resetTimestamp(getCachedUsage(provider)) || Date.now() + fallbackMs;
+  const file = path.join(REPO_DIR(), '.studio', 'provider-limits.json');
+  try {
+    let limits = {};
+    try { limits = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+    limits[provider] = { until, at: new Date().toISOString() };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(limits));
+  } catch {}
+  return until;
 }
 
 function limitedForUsage(u) {
@@ -190,6 +219,7 @@ Object.defineProperty(globalThis, '_usageNow', { get: () => _realNow });
 
 module.exports = {
   probeClaude, probeCodex, getCachedUsage, headroom, limited,
+  markLimited, resetTimestamp,
   _probeClaudeRaw, _probeCodexRaw, readCache, writeCache, headroomForUsage, limitedForUsage,
   CACHE_PATH, CACHE_TTL, parseClaudeWindows,
 };

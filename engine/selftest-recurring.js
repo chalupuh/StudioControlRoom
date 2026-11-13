@@ -37,19 +37,44 @@ console.log('A. usage limits');
   const sleeps = []; engine.hooks.sleep = (ms) => sleeps.push(ms);
   let calls = 0;
   engine.hooks.runAgent = (stage, tier) => (++calls <= 2 ? { tier, model: 'x', secs: 0, result: "You've hit your 5-hour limit · resets 4am", usageLimit: true } : { tier, model: 'x', secs: 0, result: 'done' });
+  const realLimited = usage.limited, realMarkLimited = usage.markLimited;
+  const limited = {};
+  usage.limited = (provider) => !!limited[provider];
+  usage.markLimited = (provider) => { limited[provider] = true; return Date.now() + 60000; };
+  engine.hooks.runAgent = (stage, tier) => (++calls === 1 ? { tier, model: 'x', secs: 0, result: "You've hit your 5-hour limit", usageLimit: true } : { tier, model: 'x', secs: 0, result: 'done' });
   const run = { id: 'lim1', pipeline: 't', vars: { home: sl(HOME), workdir: sl(HOME) }, stages: [{ id: 'review', type: 'agent', agent: 'code-reviewer', tier: 'sonnet', task: 'x', mustChange: false }], cursor: 0, gates: {}, history: [], status: 'running' };
   quiet(() => engine.advance(run));
   check(run.status === 'done', 'run finishes after the limit resets');
-  check(sleeps.length === 2, 'waited once per limit hit');
-  check(run.history.filter((h) => h.type === 'usage-limit').length === 2, 'limit waits recorded in history');
+  check(sleeps.length === 0, 'single-provider limit does not wait');
+  check(run.history.filter((h) => h.type === 'usage-limit').length === 1, 'limit event is recorded in history');
   check(run.history.filter((h) => h.ok === false).length === 0, 'limit hits are not counted as failed attempts');
   // 'review' routes via the HQ table (opus first, not the stage's legacy tier), so assert the retry stayed on the first routed tier.
-  check(new Set(run.history.filter((h) => h.ok === true).map((h) => h.tier)).size === 1, 'retried on the same tier (did not climb)');
+  check(run.history.some((h) => h.ok === true && h.tier === 'codex'), 'immediately used the other provider tier');
 
-  engine.hooks.runAgent = (stage, tier) => ({ tier, model: 'x', secs: 0, result: "You've hit your 5-hour limit", usageLimit: true });
+  limited.anthropic = false; limited.openai = true;
+  let waitCalls = 0;
+  engine.hooks.sleep = (ms) => { sleeps.push(ms); limited.anthropic = false; limited.openai = false; };
+  engine.hooks.runAgent = (stage, tier) => (++waitCalls === 1 ? { tier, model: 'x', secs: 0, result: "You've hit your 5-hour limit", usageLimit: true } : { tier, model: 'x', secs: 0, result: 'done' });
   const run2 = { ...run, id: 'lim2', history: [], cursor: 0, status: 'running', limitWaits: 0 };
   quiet(() => engine.advance(run2));
-  check(run2.status === 'blocked' && /usage limit did not reset after 3 waits/.test(run2.blockedReason), 'blocks for the owner after the max number of waits');
+  check(run2.status === 'done' && sleeps.length === 1, 'both-limited case waits, then retries');
+  usage.limited = realLimited;
+  usage.markLimited = realMarkLimited;
+}
+
+console.log('A2. single-reviewer limit note');
+{
+  const realLimited = usage.limited;
+  usage.limited = (provider) => provider === 'anthropic';
+  try {
+    const report = sl(path.join(HOME, 'single-review.md'));
+    engine.hooks.runAgent = (stage, tier) => { fs.writeFileSync(report, 'review findings\n\nAPPROVE\n'); return { tier, model: 'x', secs: 0, result: 'done' }; };
+    const run = { id: 'single-review', pipeline: 't', vars: { home: sl(HOME), workdir: sl(HOME) }, stages: [{ id: 'review', type: 'agent', agent: 'code-reviewer', tier: 'opus', task: 'x', expect: [report], mustChange: false }], cursor: 0, gates: {}, history: [], status: 'running' };
+    quiet(() => engine.advance(run));
+    const text = fs.readFileSync(report, 'utf8');
+    check(run.status === 'done' && /single reviewer \(anthropic limited\)/.test(text), 'review report records the single reviewer when one provider is limited');
+    check(/single reviewer \(anthropic limited\)\nAPPROVE/.test(text), 'single-reviewer note preserves the final review verdict');
+  } finally { usage.limited = realLimited; }
 }
 
 console.log('B. misplaced reports');

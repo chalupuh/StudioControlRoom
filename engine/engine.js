@@ -143,6 +143,43 @@ function formatLadder(ladder) {
   return ladder.map(tierLabel).join(', ');
 }
 
+const CLOUD_PROVIDERS = ['anthropic', 'openai'];
+function bothCloudProvidersLimited(usage = _getUsage()) {
+  return CLOUD_PROVIDERS.every((provider) => usage.limited(provider));
+}
+function isReviewStage(stage) {
+  return String(stage.kind || '').toLowerCase() === 'review' || String(stage.id || '').toLowerCase().startsWith('review');
+}
+function limitedReviewProvider(stage, usage = _getUsage()) {
+  if (!isReviewStage(stage)) return null;
+  const limited = CLOUD_PROVIDERS.filter((provider) => usage.limited(provider));
+  return limited.length === 1 ? limited[0] : null;
+}
+function noteSingleReviewer(run, stage, provider) {
+  if (!provider || !isReviewStage(stage)) return;
+  run.singleReviewers = run.singleReviewers || {};
+  if (run.singleReviewers[stage.id] === provider) return;
+  run.singleReviewers[stage.id] = provider;
+  run.history.push({ stage: stage.id, type: 'single-reviewer', provider, at: now() });
+  ev({ type: 'progress', agent: stage.agent, pct: 0, status: 'warning', message: `${stage.id}: single reviewer (${provider} limited)` });
+}
+function writeSingleReviewerNote(run, stage, vars) {
+  const provider = run.singleReviewers && run.singleReviewers[stage.id];
+  if (!provider || !stage.expect?.length) return;
+  for (const expected of stage.expect) {
+    const report = path.resolve(REPO, fill(expected, vars));
+    try {
+      const text = fs.readFileSync(report, 'utf8');
+      if (text.includes(`single reviewer (${provider} limited)`)) continue;
+      const lines = text.split(/\r?\n/);
+      let last = lines.length - 1;
+      while (last >= 0 && !lines[last].trim()) last--;
+      lines.splice(Math.max(0, last), 0, '', `single reviewer (${provider} limited)`);
+      fs.writeFileSync(report, lines.join('\n'));
+    } catch {}
+  }
+}
+
 const now = () => new Date().toISOString();
 const ev = (obj) => { try { fs.appendFileSync(path.join(REPO, '.studio', 'events.jsonl'), JSON.stringify({ ts: Date.now(), ...obj }) + '\n'); } catch {} };
 const { teamOf } = require('../studio/teams');
@@ -1088,6 +1125,7 @@ function advance(run) {
     // so a stage blocked on every tier gets at most one full ladder per resume, never more within a single call.
     const ladder = ladderFor(stage);
     const routingLabel = formatLadder(ladder);
+    noteSingleReviewer(run, stage, limitedReviewProvider(stage));
     let feedback = null, done = false, reworked = false;
     const cwd = workdir(vars);
     // A rework record is addressed to this stage when it is the rework target (builder side).
@@ -1142,7 +1180,30 @@ function advance(run) {
       // Codex rate/usage limit or missing binary: skip the tier (not a failure) and fall through (ADR 0004).
       if (res.limited || res.skipped) {
         const why = res.skipped ? 'unavailable' : 'limited';
-        if (res.limited && !res.cached) ev({ type: 'usage', agent: stage.agent, tier: tierName, provider: providerOf(tierName), model: res.model, cloud: res.cloud, tokensIn: 0, tokensOut: 0, secs: res.secs, limited: true });
+        if (res.limited && !res.cached) {
+          const provider = providerOf(tierName);
+          _getUsage().markLimited(provider);
+          noteSingleReviewer(run, stage, limitedReviewProvider(stage));
+          ev({ type: 'usage', agent: stage.agent, tier: tierName, provider, model: res.model, cloud: res.cloud, tokensIn: 0, tokensOut: 0, secs: res.secs, limited: true });
+        }
+        // Cached CLI-limit responses arrive as `limited`, rather than
+        // `usageLimit`.  They need the same both-provider wait behavior.
+        if (res.limited && bothCloudProvidersLimited()) {
+          run.limitWaits = (run.limitWaits || 0) + 1;
+          if (run.limitWaits > LIMIT_MAX_WAITS) {
+            run.status = 'blocked'; run.blockedReason = `${tierName} usage limit did not reset after ${LIMIT_MAX_WAITS} waits`;
+            run.limitWaits = 0; delete run.limitUntil; save(run);
+            ev({ type: 'gate', agent: 'owner', run: run.id, message: `Blocked: ${stage.id}. ${run.blockedReason}.` });
+            return;
+          }
+          run.limitUntil = new Date(Date.now() + LIMIT_WAIT_MS).toISOString(); save(run);
+          ev({ type: 'gate', agent: 'owner', run: run.id, message: `${stage.id}: both cloud providers are limited; waiting ${Math.round(LIMIT_WAIT_MS / 60000)} min while local stages in other runs continue.` });
+          ev({ type: 'progress', agent: stage.agent, pct: 0, status: 'waiting', message: `${stage.id}: both cloud providers limited; waiting ${Math.round(LIMIT_WAIT_MS / 60000)} min, then retrying` });
+          hooks.sleep(LIMIT_WAIT_MS, stage.agent);
+          delete run.limitUntil; save(run);
+          if (paused(stage.agent)) break;
+          attempt--; continue;
+        }
         ev({ type: 'progress', agent: stage.agent, pct: 0, status: 'warning', message: `${stage.id}: ${tierName} ${why}, skipping tier` });
         console.log(`  skip: ${tierName} ${why}`);
         continue;
@@ -1154,8 +1215,21 @@ function advance(run) {
         res = { ...fin, secs: (res.secs || 0) + (fin.secs || 0), turns: (res.turns || 0) + (fin.turns || 0), finalized: true };
       }
       if (res.usageLimit && !TIERS[tierName].local) {
+        const provider = providerOf(tierName);
+        _getUsage().markLimited(provider);
+        noteSingleReviewer(run, stage, limitedReviewProvider(stage));
         run.limitWaits = (run.limitWaits || 0) + 1;
         run.history.push({ stage: stage.id, type: 'usage-limit', tier: tierName, wait: run.limitWaits, at: now(), note: String(res.result || res.error || '').slice(0, 200) });
+        // A limit on one provider is a routing signal, not a reason to stall.
+        // The next tier is the equivalent model on the other provider.
+        if (!bothCloudProvidersLimited()) {
+          run.limitWaits = 0;
+          delete run.limitUntil;
+          ev({ type: 'progress', agent: stage.agent, pct: 0, status: 'warning', message: `${stage.id}: ${tierName} usage limit hit; trying the other provider immediately` });
+          console.log(`  ⚠ ${tierName} usage limit hit; trying the other provider`);
+          save(run);
+          continue;
+        }
         if (run.limitWaits > LIMIT_MAX_WAITS) {
           run.status = 'blocked'; run.blockedReason = `${tierName} usage limit did not reset after ${LIMIT_MAX_WAITS} waits`;
           run.limitWaits = 0; delete run.limitUntil; save(run); // a later resume gets a full set of waits again
@@ -1166,7 +1240,8 @@ function advance(run) {
         // Status stays 'running' (every Control Room view already knows it); limitUntil says why it is idle.
         // If the engine dies mid-wait, `resume` picks the run up like any other interrupted run.
         run.limitUntil = new Date(Date.now() + LIMIT_WAIT_MS).toISOString(); save(run);
-        ev({ type: 'progress', agent: stage.agent, pct: 0, status: 'waiting', message: `${stage.id}: ${tierName} usage limit hit; waiting ${Math.round(LIMIT_WAIT_MS / 60000)} min, then retrying` });
+        ev({ type: 'gate', agent: 'owner', run: run.id, message: `${stage.id}: both cloud providers are limited; waiting ${Math.round(LIMIT_WAIT_MS / 60000)} min while local stages in other runs continue.` });
+        ev({ type: 'progress', agent: stage.agent, pct: 0, status: 'waiting', message: `${stage.id}: both cloud providers limited; waiting ${Math.round(LIMIT_WAIT_MS / 60000)} min, then retrying` });
         console.log(`  ⏸ ${tierName} usage limit hit; waiting ${Math.round(LIMIT_WAIT_MS / 60000)} min (wait ${run.limitWaits}/${LIMIT_MAX_WAITS})`);
         hooks.sleep(LIMIT_WAIT_MS, stage.agent);
         delete run.limitUntil; save(run);
@@ -1175,6 +1250,7 @@ function advance(run) {
       }
       run.limitWaits = 0;
       adoptMisplacedReports(run, stage, vars, t0);
+      writeSingleReviewerNote(run, stage, vars);
       const rwState = handleRework(run, stage, vars, res, t0);
       if (rwState === 'blocked') return;
       if (rwState === 'back') { reworked = true; break; }
@@ -1260,4 +1336,4 @@ if (require.main === module) {
 	} else console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 16).join('\n'));
 }
 
-module.exports = { gitState, changedSince, extractFindings, findingsFallback, reworkPrompt, CONTEXT_LIMIT_RX, advance, hooks, localTierEnv, isUsageLimit, adoptMisplacedReports, refreshStages, allowedToolsFor, DISALLOWED_TOOLS, unattendedRules, parseRunOutput, parseCodexOutput, runCodex, findCodex, isCliErrorResult, reworkTarget, DEFAULT_FAIL_REGEX, verify, resolveTeamLead, agentDefinition, treeSnapshot, mustChange, writePostmortem, checkRequires, fill, REPO, ladderFor, loadRoutingTable, validateRoutingTable, matchStageKind, tierLabel, formatLadder, TIERS, providerOf };
+module.exports = { gitState, changedSince, extractFindings, findingsFallback, reworkPrompt, CONTEXT_LIMIT_RX, advance, hooks, localTierEnv, isUsageLimit, adoptMisplacedReports, refreshStages, allowedToolsFor, DISALLOWED_TOOLS, unattendedRules, parseRunOutput, parseCodexOutput, runCodex, findCodex, isCliErrorResult, reworkTarget, DEFAULT_FAIL_REGEX, verify, resolveTeamLead, agentDefinition, treeSnapshot, mustChange, writePostmortem, checkRequires, fill, REPO, ladderFor, loadRoutingTable, validateRoutingTable, matchStageKind, tierLabel, formatLadder, bothCloudProvidersLimited, limitedReviewProvider, TIERS, providerOf };
