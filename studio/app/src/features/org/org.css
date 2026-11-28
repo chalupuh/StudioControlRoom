@@ -101,6 +101,10 @@
 .o-tl-type { font: 10px var(--mono); text-transform: uppercase; color: var(--accent); }
 .o-tl-text { overflow-wrap: anywhere; color: var(--muted); }
 .o-tl time { font: 11px var(--mono); color: var(--faint); }
+.o-provider-usage { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.o-provider-usage li { display: flex; justify-content: space-between; gap: 10px; border-left: 3px solid currentColor; padding: 4px 8px; background: var(--panel); font-size: 12px; }
+.o-provider-usage li span:last-child { color: var(--muted); font-family: var(--mono); }.o-provider-usage .local { color: var(--local); }.o-provider-usage .claude { color: var(--claude); }.o-provider-usage .chatgpt { color: var(--chatgpt); }
+.o-provider-tag { display: inline-block; margin-left: 7px; padding: 1px 6px; border: 1px solid currentColor; border-radius: 99px; font: 10px var(--mono); }.o-provider-tag.local { color: var(--local); }.o-provider-tag.claude { color: var(--claude); }.o-provider-tag.chatgpt { color: var(--chatgpt); }
 
 /* ---- mobile ---- */
 .o-mobile { display: flex; flex-direction: column; gap: 16px; }

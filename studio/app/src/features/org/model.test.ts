@@ -8,6 +8,8 @@ import {
   relTime,
   fmtTokens,
   agentStats,
+  agentProviderUsage,
+  eventProvider,
   recentEvents,
   trailEvents,
   describeEvent,
@@ -284,6 +286,22 @@ describe('agentStats', () => {
     ];
     const stats = agentStats(events, 'a');
     expect(stats.cloudTokens).toBe(0);
+  });
+});
+
+describe('provider usage', () => {
+  it('splits each employee usage by provider over seven days', () => {
+    const now = new Date(2026, 10, 12).getTime();
+    const usage = agentProviderUsage([
+      makeEvent('usage', { agent: 'a', ts: now - 1, provider: 'openai', tokensIn: 7, tokensOut: 3 }),
+      makeEvent('usage', { agent: 'a', ts: now - 2, tier: 'local', cloud: false, tokensIn: 5 }),
+    ], 'a', now);
+    expect(usage).toEqual([{ provider: 'local', runs: 1, tokens: 5 }, { provider: 'claude', runs: 0, tokens: 0 }, { provider: 'chatgpt', runs: 1, tokens: 10 }]);
+  });
+  it('carries a start provider to its done event', () => {
+    const start = makeEvent('start', { agent: 'a', tier: 'codex' });
+    const done = makeEvent('done', { agent: 'a' });
+    expect(eventProvider([start, done], done)).toBe('chatgpt');
   });
 });
 

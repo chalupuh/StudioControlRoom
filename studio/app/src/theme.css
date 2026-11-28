@@ -3,7 +3,7 @@
   --bg: #0a0d14; --bg2: #0f1420; --panel: #131a29; --panel2: #18213a; --line: #24304a; --line2: #2f3d5c;
   --text: #e8edf7; --muted: #8a97b2; --faint: #5a6784;
   --working: #3ea6ff; --done: #34d399; --blocked: #f87171; --paused: #fbbf24; --idle: #4a5670;
-  --brain: #c4a7ff; --local: #6ee7b7;
+  --brain: #c4a7ff; --local: #6ee7b7; --claude: var(--brain); --chatgpt: #74b9ff;
   --eng: #3ea6ff; --rd: #a78bfa; --creative: #f472b6; --owner: #fbbf24;
   --radius: 14px; --shadow: 0 10px 30px -12px rgba(0,0,0,.6);
   --font: 'Space Grotesk', system-ui, sans-serif; --mono: 'JetBrains Mono', ui-monospace, monospace;

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { fmtDuration, fmtTokens, isCloudTier, budgetLevel, isEscalation, needsOwner, providerRows } from './format';
-import type { RunSummary } from '../../api';
+import { fmtDuration, fmtTokens, isCloudTier, budgetLevel, isEscalation, needsOwner, planLevel, providerRows, providerSplit, providerDayBuckets, routingRows } from './format';
+import type { RunSummary, StudioEvent } from '../../api';
 
 describe('fmtDuration', () => {
   it('returns dash for negative or non-finite values', () => {
@@ -71,6 +71,26 @@ describe('providerRows', () => {
     const u = { runs: 3, tokens: 500, attempts: 4, limited: 0 };
     const rows = providerRows({ anthropic: u });
     expect(rows).toEqual([{ id: 'anthropic', label: 'Anthropic (Claude)', ...u }]);
+  });
+});
+
+describe('provider usage', () => {
+  const events: StudioEvent[] = [
+    { ts: new Date(2026, 10, 10, 12).getTime(), type: 'usage', agent: 'a', provider: 'ollama', tokensIn: 10, tokensOut: 5 },
+    { ts: new Date(2026, 10, 11, 12).getTime(), type: 'usage', agent: 'a', tier: 'sonnet', cloud: true, tokensIn: 20, tokensOut: 5 },
+    { ts: new Date(2026, 10, 12, 12).getTime(), type: 'usage', agent: 'a', provider: 'openai', tokensIn: 30, tokensOut: 5 },
+  ];
+  it('splits runs and tokens using providerOf fallbacks', () => {
+    const split = providerSplit(events, new Date(2026, 10, 10).getTime(), new Date(2026, 10, 13).getTime());
+    expect(split).toEqual([
+      { provider: 'local', runs: 1, tokens: 15 }, { provider: 'claude', runs: 1, tokens: 25 }, { provider: 'chatgpt', runs: 1, tokens: 35 },
+    ]);
+  });
+  it('returns fixed chronological day buckets including empty days', () => {
+    const buckets = providerDayBuckets(events, new Date(2026, 10, 12, 23).getTime(), 3);
+    expect(buckets).toHaveLength(9);
+    expect(buckets.filter((bucket) => bucket.provider === 'chatgpt').map((bucket) => bucket.runs)).toEqual([0, 0, 1]);
+    expect(buckets.find((bucket) => bucket.day === '2026-11-11' && bucket.provider === 'claude')).toMatchObject({ runs: 1, tokens: 25 });
   });
 });
 
@@ -174,5 +194,35 @@ describe('needsOwner', () => {
     expect(needsOwner({ status: 'done' } as RunSummary)).toBe(false);
     expect(needsOwner({ status: 'paused' } as RunSummary)).toBe(false);
     expect(needsOwner({ status: 'stopped' } as RunSummary)).toBe(false);
+  });
+});
+
+describe('planLevel', () => {
+  it('uses amber at 80% and red at 95%', () => {
+    expect(planLevel(79)).toBe('ok');
+    expect(planLevel(80)).toBe('warn');
+    expect(planLevel(95)).toBe('over');
+  });
+});
+
+describe('routingRows', () => {
+  it('keeps local tiers first and orders dynamic clouds by plan headroom', () => {
+    const rows = routingRows([{ kinds: ['build', 'implement'], tiers: ['local', 'local', 'codex', 'sonnet'], dynamic: ['codex', 'sonnet'] }], {
+      anthropic: { five: null, week: null, headroom: 81, limited: false },
+      openai: { five: null, week: null, headroom: 44, limited: false },
+    });
+    expect(rows[0].label).toBe('build / implement');
+    expect(rows[0].tiers).toEqual([
+      { tier: 'local', headroom: null }, { tier: 'local', headroom: null },
+      { tier: 'sonnet', headroom: 81 }, { tier: 'codex', headroom: 44 },
+    ]);
+  });
+
+  it('omits one limited cloud provider from the displayed order', () => {
+    const rows = routingRows([{ kinds: ['qa'], tiers: ['local', 'sonnet', 'codex'], dynamic: ['sonnet', 'codex'] }], {
+      anthropic: { five: null, week: null, headroom: 4, limited: true },
+      openai: { five: null, week: null, headroom: 63, limited: false },
+    });
+    expect(rows[0].tiers.map((entry) => entry.tier)).toEqual(['local', 'codex']);
   });
 });

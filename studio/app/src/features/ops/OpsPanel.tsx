@@ -1,10 +1,10 @@
 // Operations view: owner inbox, run board, team switches, Claude budget, GPU & models.
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { useStudio } from '../../store';
-import { api, type Gpu, type RunSummary, type Usage } from '../../api';
+import { providerOf, type Provider as DisplayProvider, type useStudio } from '../../store';
+import { api, type Gpu, type ProviderPlan as ProviderPlanData, type RunSummary, type StudioEvent, type Usage } from '../../api';
 import { renderMarkdown } from './markdown';
-import { budgetLevel, fmtDuration, fmtTokens, isCloudTier, isEscalation, needsOwner, providerRows } from './format';
+import { budgetLevel, fmtDuration, fmtTokens, isCloudTier, isEscalation, needsOwner, planLevel, providerDayBuckets, providerRows, providerSplit, routingRows } from './format';
 import './ops.css';
 
 type Studio = ReturnType<typeof useStudio>;
@@ -52,6 +52,11 @@ const ErrorLine = ({ msg }: { msg: string }) => <p className="ops-error" role="a
 function TierBadge({ tier }: { tier?: string }) {
   if (!tier) return null;
   return <span className={'tier ' + (isCloudTier(tier) ? 'cloud' : 'local')}>{tier}</span>;
+}
+
+function ProviderChip({ tier }: { tier?: string }) {
+  const provider = providerOf(undefined, tier, isCloudTier(tier));
+  return <span className={'provider-chip ' + provider}>{provider === 'local' ? 'local GPU' : provider === 'claude' ? 'Claude' : 'ChatGPT'}</span>;
 }
 
 // ---------------------------------------------------------------- Owner inbox
@@ -152,7 +157,7 @@ function BlockedItem({ run, now, onDone }: { run: RunSummary; now: number; onDon
         <ul className="problems" aria-label="Failed attempts">
           {failed.map((a, i) => (
             <li key={i}>
-              <strong>{a.stage}</strong> {a.agent && <span className="ops-muted">{a.agent}</span>} <TierBadge tier={a.tier} />
+              <strong>{a.stage}</strong> {a.agent && <span className="ops-muted">{a.agent}</span>} <TierBadge tier={a.tier} /> <ProviderChip tier={a.tier} />
               <ul>{a.problems!.map((p, j) => <li key={j}>{p}</li>)}</ul>
             </li>
           ))}
@@ -223,6 +228,7 @@ function RunRow({ run, now }: { run: RunSummary; now: number }) {
                   <strong>{a.stage}</strong>
                   {a.agent && <span className="ops-muted">{a.agent}</span>}
                   <TierBadge tier={a.tier} />
+                  <ProviderChip tier={a.tier} />
                   {isEscalation(run, a) && <span className="esc">escalated</span>}
                   {a.secs != null && <span className="ops-muted">{a.secs}s</span>}
                   <time className="ops-muted" dateTime={a.at}>{new Date(a.at).toLocaleTimeString()}</time>
@@ -287,21 +293,26 @@ function TeamSwitches({ studio }: { studio: Studio }) {
 }
 
 // ---------------------------------------------------------------- Budget
-function Sparkline({ days }: { days: Usage['byDay'] }) {
+function AttemptsChart({ events, now }: { events: StudioEvent[]; now: number }) {
+  const buckets = providerDayBuckets(events, now);
+  const days = [...new Set(buckets.map((bucket) => bucket.day))];
   const W = 280, H = 70, gap = 3;
-  const max = Math.max(1, ...days.map((d) => d.cloudTokens + d.localTokens));
+  const max = Math.max(1, ...days.map((day) => buckets.filter((bucket) => bucket.day === day).reduce((total, bucket) => total + bucket.runs, 0)));
   const bw = (W - gap * (days.length - 1)) / Math.max(1, days.length);
-  const summary = days.map((d) => `${d.day}: cloud ${fmtTokens(d.cloudTokens)}, local ${fmtTokens(d.localTokens)}`).join('; ');
+  const summary = days.map((day) => `${day}: ${buckets.filter((bucket) => bucket.day === day).map((bucket) => `${bucket.provider} ${bucket.runs}`).join(', ')}`).join('; ');
   return (
-    <svg className="spark" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={'Daily tokens, last ' + days.length + ' days. ' + summary} preserveAspectRatio="none">
-      {days.map((d, i) => {
-        const hc = (d.cloudTokens / max) * (H - 2), hl = (d.localTokens / max) * (H - 2);
+    <svg className="spark" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={'Daily attempts by provider, last 14 days. ' + summary} preserveAspectRatio="none">
+      {days.map((day, i) => {
         const x = i * (bw + gap);
+        let y = H;
         return (
-          <g key={d.day}>
-            <title>{`${d.day}: cloud ${fmtTokens(d.cloudTokens)}, local ${fmtTokens(d.localTokens)}`}</title>
-            <rect x={x} y={H - hl} width={bw} height={hl} className="b-local" />
-            <rect x={x} y={H - hl - hc} width={bw} height={hc} className="b-cloud" />
+          <g key={day}>
+            <title>{summary.split('; ')[i]}</title>
+            {(['local', 'claude', 'chatgpt'] as DisplayProvider[]).map((provider) => {
+              const runs = buckets.find((bucket) => bucket.day === day && bucket.provider === provider)?.runs ?? 0;
+              const height = (runs / max) * (H - 2); y -= height;
+              return <rect key={provider} x={x} y={y} width={bw} height={height} className={'b-' + provider} />;
+            })}
           </g>
         );
       })}
@@ -309,13 +320,63 @@ function Sparkline({ days }: { days: Usage['byDay'] }) {
   );
 }
 
-function Budget() {
+function resetLabel(reset: number | string | undefined): string {
+  if (!reset) return 'Reset time unavailable';
+  const timestamp = typeof reset === 'number' ? (reset < 1e12 ? reset * 1000 : reset) : Date.parse(reset);
+  return Number.isFinite(timestamp) ? `Resets ${new Date(timestamp).toLocaleString()}` : 'Reset time unavailable';
+}
+
+function ProviderPlan({ label, provider, plan }: { label: string; provider: 'claude' | 'chatgpt'; plan?: ProviderPlanData }) {
+  const windows = [{ label: '5-hour', window: plan?.five }, { label: 'Weekly', window: plan?.week }];
+  return (
+    <section className={'plan ' + provider} aria-label={`${label} plan usage`}>
+      <div className="plan-head"><h3>{label}</h3><strong>{plan ? `${plan.headroom}% headroom` : 'Usage unavailable'}</strong></div>
+      {plan?.limited && <p className="plan-limited" role="status">Limited until {plan.limitedUntil ? new Date(plan.limitedUntil).toLocaleString() : 'the provider reports a reset time'}.</p>}
+      {windows.map(({ label: windowLabel, window }) => {
+        const pct = window?.pct ?? 0;
+        const level = planLevel(pct);
+        return (
+          <div className="plan-window" key={windowLabel}>
+            <div className="gauge-label"><span>{windowLabel}</span><span className="ops-muted">{window ? `${pct}% used · ${resetLabel(window.reset)}` : 'No recent plan data'}</span></div>
+            <div className={'bar gauge ' + level} role="meter" aria-label={`${label} ${windowLabel} plan usage`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-valuetext={window ? `${pct}% used, ${100 - pct}% headroom. ${resetLabel(window.reset)}` : 'Usage unavailable'}><i style={{ width: `${pct}%` }} /></div>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function RoutingOrder({ usage }: { usage: Usage }) {
+  const rows = routingRows(usage.routing, usage.plans);
+  return (
+    <>
+      <h3 className="sub">Current routing order</h3>
+      {rows.length === 0 ? <p className="ops-muted">Routing configuration is unavailable.</p> : (
+        <ul className="routing-list" aria-label="Current routing order by job kind">
+          {rows.map((row) => <li key={row.label}><strong>{row.label}</strong><span>{row.tiers.map(({ tier, headroom }) => <span className="route-tier" key={`${tier}-${headroom}`}>{tier}{headroom !== null && <small>{headroom}%</small>}</span>)}</span></li>)}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function SplitBar({ split, metric, label }: { split: ReturnType<typeof providerSplit>; metric: 'runs' | 'tokens'; label: string }) {
+  const total = split.reduce((sum, item) => sum + item[metric], 0);
+  return <div className="bar split" role="img" aria-label={`${label}: ${split.map((item) => `${item.provider} ${item[metric]}`).join(', ')}`}>
+    {split.map((item) => <i key={item.provider} className={'b-' + item.provider} style={{ width: `${total ? (item[metric] / total) * 100 : 0}%` }} />)}
+  </div>;
+}
+
+function Budget({ events, now }: { events: StudioEvent[]; now: number }) {
   const { data, error, loading } = usePoll(api.usage, 10_000);
   let body: ReactNode;
   if (!data) body = error ? <ErrorLine msg={error} /> : loading ? <p className="ops-muted">Loading usage…</p> : null;
   else {
-    const { budget, today, byAgent, byDay } = data;
+    const { budget, today, byAgent } = data;
     const providers = providerRows(data.byProvider);
+    const todayStart = new Date(now); todayStart.setHours(0, 0, 0, 0);
+    const todaySplit = providerSplit(events, todayStart.getTime(), now);
+    const weekSplit = providerSplit(events, now - 7 * 24 * 60 * 60 * 1000, now);
     const used = today.cloudTokens, cap = budget?.dailyCloudTokens || 0;
     const pct = cap > 0 ? Math.round((used / cap) * 100) : 0;
     const level = budgetLevel(used, cap);
@@ -326,8 +387,13 @@ function Budget() {
     body = (
       <>
         {error && <ErrorLine msg={error} />}
+        <div className="plans">
+          <ProviderPlan label="Claude" provider="claude" plan={data.plans?.anthropic} />
+          <ProviderPlan label="ChatGPT" provider="chatgpt" plan={data.plans?.openai} />
+        </div>
+        <RoutingOrder usage={data} />
         <div className="gauge-wrap">
-          <div className="gauge-label"><span>Cloud (Claude) today</span><strong className={'lvl ' + level}>{fmtTokens(used)} / {cap ? fmtTokens(cap) : 'no budget'}{cap ? ` (${pct}%)` : ''}</strong></div>
+          <div className="gauge-label"><span>Cloud tokens today</span><strong className={'lvl ' + level}>{fmtTokens(used)} / {cap ? fmtTokens(cap) : 'no budget'}{cap ? ` (${pct}%)` : ''}</strong></div>
           <div className={'bar gauge ' + level} role="meter" aria-label="Cloud tokens used today" aria-valuemin={0} aria-valuemax={cap || 1} aria-valuenow={Math.min(used, cap || 1)} aria-valuetext={`${pct}% of daily cloud budget`}>
             <i style={{ width: Math.min(100, pct) + '%' }} />
           </div>
@@ -344,8 +410,8 @@ function Budget() {
           </ul>
           <p className="ops-muted">Calls today: <strong>{today.cloudCalls + today.localCalls}</strong></p>
         </div>
-        <h3 className="sub">Last {byDay?.length || 0} days</h3>
-        {byDay && byDay.length > 0 ? <Sparkline days={byDay} /> : <p className="ops-muted">No history yet.</p>}
+        <h3 className="sub">Attempts by provider · last 14 days</h3>
+        <AttemptsChart events={events} now={now} />
         <h3 className="sub">By provider</h3>
         {providers.length === 0 ? <p className="ops-muted">No provider usage recorded.</p> : (
           <div className="tbl"><table>
@@ -355,6 +421,10 @@ function Budget() {
             ))}</tbody>
           </table></div>
         )}
+        <div className="provider-splits">
+          <div><strong>Today</strong><SplitBar split={todaySplit} metric="tokens" label="Today tokens by provider" /><SplitBar split={todaySplit} metric="runs" label="Today runs by provider" /></div>
+          <div><strong>Last 7 days</strong><SplitBar split={weekSplit} metric="tokens" label="Last 7 days tokens by provider" /><SplitBar split={weekSplit} metric="runs" label="Last 7 days runs by provider" /></div>
+        </div>
         <h3 className="sub">Top agents by tokens</h3>
         {agents.length === 0 ? <p className="ops-muted">No agent usage recorded.</p> : (
           <div className="tbl"><table>
@@ -423,7 +493,7 @@ export function OpsPanel({ studio }: { studio: Studio }) {
       <Inbox runs={runs} now={now} refetch={refetch} />
       <RunsBoard runs={runs} now={now} />
       <TeamSwitches studio={studio} />
-      <Budget />
+      <Budget events={studio.state?.events ?? []} now={now} />
       <GpuPanel />
     </div>
   );

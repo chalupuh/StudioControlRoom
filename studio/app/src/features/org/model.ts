@@ -1,5 +1,6 @@
 // Pure logic for the Team view: org layout, stats, formatting. No React here.
 import type { Character, Roster, StudioEvent, Team } from '../../api';
+import { providerOf, type Provider } from '../../store';
 
 export type DeptTeam = Exclude<Team, 'owner'>;
 export interface Dept { team: DeptTeam; headId: string; label: string; members: string[]; }
@@ -86,6 +87,33 @@ export function agentStats(events: StudioEvent[], agent: string): AgentStats {
     }
   }
   return s;
+}
+
+export interface AgentProviderUsage { provider: Provider; runs: number; tokens: number; }
+/** Last-seven-day per-provider usage for the profile drawer. */
+export function agentProviderUsage(events: StudioEvent[], agent: string, now = Date.now()): AgentProviderUsage[] {
+  const start = now - 7 * 24 * 60 * 60 * 1000;
+  const providers: Provider[] = ['local', 'claude', 'chatgpt'];
+  const rows: AgentProviderUsage[] = providers.map((provider) => ({ provider, runs: 0, tokens: 0 }));
+  for (const event of events) {
+    if (event.agent !== agent || event.type !== 'usage' || event.ts < start || event.ts > now) continue;
+    const provider = event.provider === 'openai' ? 'chatgpt' : event.provider === 'anthropic' ? 'claude' : providerOf(event.model, event.tier, event.cloud);
+    const row = rows.find((item) => item.provider === provider)!;
+    row.runs += 1;
+    row.tokens += (event.tokensIn ?? 0) + (event.tokensOut ?? 0);
+  }
+  return rows;
+}
+
+/** Provider used for an event; completion events inherit the employee's latest start. */
+export function eventProvider(events: StudioEvent[], target: StudioEvent): Provider | null {
+  if (target.type === 'start') return providerOf(target.model, target.tier, target.cloud);
+  if (target.type !== 'done') return null;
+  for (let index = events.indexOf(target) - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.agent === target.agent && event.type === 'start') return providerOf(event.model, event.tier, event.cloud);
+  }
+  return null;
 }
 
 /** Last `n` events of an agent, newest first. */

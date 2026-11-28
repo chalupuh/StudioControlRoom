@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { StudioState } from '../../api';
 import type { AgentLive } from '../../store';
 import { ModelChips, Portrait, Ring, StatusPill } from './AgentCard';
-import { TEAM_LABEL, TEAM_VAR, agentStats, describeEvent, displayName, fmtTokens, recentEvents, relTime, type Dept, teamOf } from './model';
+import { TEAM_LABEL, TEAM_VAR, agentProviderUsage, agentStats, describeEvent, displayName, fmtTokens, recentEvents, relTime, type Dept, teamOf } from './model';
 
 const FOCUSABLE = 'a[href],button:not([disabled]),input,select,textarea,[tabindex]:not([tabindex="-1"])';
 
@@ -18,6 +18,7 @@ export function Drawer({ id, state, live, depts, now, onClose }: {
   const cp = state.checkpoints?.find((k) => k.agent === id);
   const evs = recentEvents(state.events, id, 20);
   const st = agentStats(state.events, id);
+  const providerUsage = agentProviderUsage(state.events, id, now);
 
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
@@ -77,6 +78,11 @@ export function Drawer({ id, state, live, depts, now, onClose }: {
           <div><b>{fmtTokens(st.cloudTokens)}</b><span>cloud tokens</span></div>
           <div><b>{fmtTokens(st.localTokens)}</b><span>local tokens</span></div>
         </div>
+
+        <h3>Provider usage <small>last 7 days</small></h3>
+        <ul className="o-provider-usage" aria-label="Provider usage in the last 7 days">
+          {providerUsage.map((usage) => <li key={usage.provider} className={usage.provider}><span>{usage.provider === 'local' ? 'local GPU' : usage.provider === 'claude' ? 'Claude' : 'ChatGPT'}</span><span>{usage.runs} runs · {fmtTokens(usage.tokens)} tokens</span></li>)}
+        </ul>
 
         <h3>Recent activity</h3>
         {evs.length === 0 ? <p className="o-empty">No recorded events for this agent.</p> : (

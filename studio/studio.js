@@ -335,7 +335,27 @@ function getState() {
 
 function getUsage() {
   const budget = { dailyCloudTokens: 200000, ...readJson(path.join(DIR, 'budget.json'), {}) };
-  return { budget, ...usageFromEvents(readEvents(), Date.now()) };
+  const now = Date.now();
+  const cachedPlans = readJson(path.join(DIR, 'usage-cache.json'), {});
+  const limits = readJson(path.join(DIR, 'provider-limits.json'), {});
+  const plans = {};
+  for (const provider of ['anthropic', 'openai']) {
+    const usage = cachedPlans[provider] || null;
+    const windows = [usage?.five, usage?.week].filter(Boolean);
+    const exhausted = windows.find((window) => Number(window.pct) >= 95);
+    const markedUntil = Number(limits[provider]?.until) || 0;
+    const reset = exhausted?.reset;
+    const resetAt = typeof reset === 'number' ? (reset < 1e12 ? reset * 1000 : reset) : Date.parse(reset);
+    const limitedUntil = markedUntil > now ? markedUntil : Number.isFinite(resetAt) && resetAt > now ? resetAt : undefined;
+    const maxUsed = Math.max(0, ...windows.map((window) => Number(window.pct) || 0));
+    plans[provider] = { five: usage?.five || null, week: usage?.week || null, headroom: Math.max(0, 100 - maxUsed), limited: !!exhausted || markedUntil > now, ...(limitedUntil ? { limitedUntil } : {}) };
+  }
+  const routing = (readJson(path.join(DIR, 'models.json'), {}).routing || []).map((entry) => ({
+    kinds: Array.isArray(entry.kinds) ? entry.kinds : [],
+    tiers: Array.isArray(entry.tiers) ? entry.tiers : [],
+    dynamic: Array.isArray(entry.dynamic) ? entry.dynamic : [],
+  }));
+  return { budget, ...usageFromEvents(readEvents(), now), plans, routing };
 }
 
 // ---- GPU / Ollama / ComfyUI (cached 2 s, never throws) ----

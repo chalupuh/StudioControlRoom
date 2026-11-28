@@ -50,6 +50,9 @@ export interface RunSummary {
 export type Provider = 'ollama' | 'anthropic' | 'openai';
 /** runs = completed attempts; attempts = runs + rate-limited attempts; limited = attempts that hit a limit. */
 export interface ProviderUsage { runs: number; tokens: number; attempts: number; limited: number; }
+export interface PlanWindow { pct: number; reset?: number | string; }
+export interface ProviderPlan { five: PlanWindow | null; week: PlanWindow | null; headroom: number; limited: boolean; limitedUntil?: number; }
+export interface RoutingRule { kinds: string[]; tiers: string[]; dynamic: string[]; }
 
 export interface Usage {
   budget: { dailyCloudTokens: number };                      // .studio/budget.json
@@ -57,6 +60,10 @@ export interface Usage {
   byAgent: Record<string, { cloudTokens: number; localTokens: number; calls: number; secs: number }>;
   byProvider: Partial<Record<Provider, ProviderUsage>>;      // events without a provider are inferred from tier/cloud
   byDay: { day: string; cloudTokens: number; localTokens: number }[];   // last 14 days
+  /** Cached Claude/Codex plan windows, populated when the usage probe has run. */
+  plans?: Partial<Record<'anthropic' | 'openai', ProviderPlan>>;
+  /** Current configured routing rules, with dynamic cloud tiers ordered in the UI by plan headroom. */
+  routing?: RoutingRule[];
 }
 
 export interface Gpu {
