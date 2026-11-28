@@ -33,6 +33,8 @@ $ErrorActionPreference = 'Stop'
 $repo   = (Resolve-Path $PSScriptRoot\..).Path
 $script = Join-Path $PSScriptRoot 'studio.js'
 $task   = 'StudioSupervisor'
+# Real Windows identity: $env:USERDOMAIN is wrong in SSH sessions (shows WORKGROUP instead of the machine).
+$runAs = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $runLevel = if ($NoElevation) { 'Limited' } else { 'Highest' }
 
 # Resolve STUDIO_HOME: explicit param -> studio.home.json -> $env:STUDIO_HOME -> error.
@@ -64,8 +66,8 @@ function Register-Task {
         -DontStopOnIdleEnd `
         -RestartCount 999 `
         -RestartInterval (New-TimeSpan -Minutes 1) `
-        -ExecutionTimeLimit (New-TimeSpan -Hours 0) `
-        -AllowHardTerminate
+        -ExecutionTimeLimit (New-TimeSpan -Hours 0)
+    # Hard terminate is allowed by default (there is no -AllowHardTerminate switch; only -DisallowHardTerminate).
 
     # Register node directly with --home arg. No per-action env vars needed
     # (Task Scheduler ExecAction does not support environment variables).
@@ -78,7 +80,7 @@ function Register-Task {
     # Run as the current user via S4U (no password stored, works whether logged on or not).
     # Highest (default) or Limited (-NoElevation) applies to this user, never SYSTEM.
     $principal = New-ScheduledTaskPrincipal `
-        -UserId "$env:USERDOMAIN\$env:USERNAME" `
+        -UserId "$runAs" `
         -LogonType S4U `
         -RunLevel $runLevel
 
@@ -88,11 +90,12 @@ function Register-Task {
         -Settings $settings `
         -Principal $principal `
         -Force `
+        -ErrorAction Stop `
         -Description "Studio Supervisor: keeps services up, resumes runs, daily backup at 03:00"
 
     Write-Host "Installed Scheduled Task '$task'  --  startup trigger, restart on failure (1 min x 999)."
     Write-Host "  STUDIO_HOME = $StudioHome"
-    Write-Host "  Run-as      : $env:USERDOMAIN\$env:USERNAME (S4U, no password stored, RunLevel $runLevel)"
+    Write-Host "  Run-as      : $runAs (S4U, no password stored, RunLevel $runLevel)"
 }
 
 function Uninstall-Task {
@@ -125,7 +128,7 @@ if ($Uninstall) {
             -WorkingDirectory $repo
         Write-Host "[WhatIf] Would register Scheduled Task '$task':"
         Write-Host "  Trigger   : At startup"
-        Write-Host "  Principal : $env:USERDOMAIN\$env:USERNAME (S4U, no password, RunLevel $runLevel)"
+        Write-Host "  Principal : $runAs (S4U, no password, RunLevel $runLevel)"
         Write-Host "  Action    : $($action.Execute) $($action.Arguments)"
         Write-Host "  Restart   : 1 min, up to 999 times"
         Write-Host "  Backup    : daily at 03:00 (inside the supervisor tick)"
