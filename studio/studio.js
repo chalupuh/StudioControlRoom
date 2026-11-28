@@ -217,6 +217,7 @@ function parseEvents(text) {
   return text.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 }
 const { usageFromEvents } = require('./usage');
+const { inboxItems } = require('../engine/inbox.js'); // N-1: module-scope require
 function readEvents() { return fs.existsSync(LOG) ? parseEvents(fs.readFileSync(LOG, 'utf8')) : []; }
 
 // ---- Auth token ----
@@ -498,6 +499,14 @@ function serve(port = MACHINE.controlRoom.port) {
 
     // ---- v2 API (auth already enforced by the gate above in LAN mode) ----
     if (p.startsWith('/api/')) {
+      // POSTs are JSON-only and must be same-site even when loopback has no token.
+      // This prevents a cross-site form/text request from changing local run state.
+      if (m === 'POST') {
+        const contentType = String(req.headers['content-type'] || '').toLowerCase();
+        const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+        if (!contentType.startsWith('application/json')) return json(res, { error: 'application/json required' }, 415);
+        if (fetchSite === 'cross-site') return json(res, { error: 'forbidden origin' }, 403);
+      }
       if (p === '/api/state' && m === 'GET') return json(res, getState());
       if (p === '/api/pair-qr' && m === 'GET') {
         if (!_isLanMode) return json(res, { error: 'LAN mode is off: set STUDIO_BIND or controlRoom.bind' }, 409);
@@ -581,13 +590,32 @@ function serve(port = MACHINE.controlRoom.port) {
         const run = readJson(path.join(RUNS, runId + '.json'), null);
         if (!run) return json(res, { error: 'run not found' }, 404);
         if (run.status !== 'blocked') return json(res, { error: 'run is not blocked' }, 409);
-        append({ type: 'progress', agent: 'manager', message: `Hand-off requested for ${runId} (owner asked Claude to investigate)` });
+        if (run.handoffRequestedAt) return json(res, { error: 'Claude hand-off already requested' }, 409);
+        run.handoffRequestedAt = new Date().toISOString();
+        fs.writeFileSync(path.join(RUNS, runId + '.json'), JSON.stringify(run, null, 2) + '\n');
+        append({ type: 'handoff', agent: 'manager', run: runId, backlog: run.vars && run.vars.backlog, findings: run.blockedFindings || [], message: `Owner requested Claude hand-off for ${runId}` });
         return json(res, { ok: true });
       }
       if (p === '/api/inbox' && m === 'GET') {
-        const runs = listRuns();
-        const { inboxItems } = require('../engine/inbox.js');
-        return json(res, { items: inboxItems(runs) });
+        // B-1: read raw run objects (not runSummary) so inboxItems sees gates/reworks/reworkRecords
+        const rawRuns = [];
+        if (fs.existsSync(RUNS)) {
+          for (const f of fs.readdirSync(RUNS).filter((f) => f.endsWith('.json'))) {
+            const r = readJson(path.join(RUNS, f), null);
+            if (r && r.id) rawRuns.push(r);
+          }
+        }
+        // S-4: compute merged branches for staleness detection
+        const mergedBranches = new Set();
+        try {
+          const { execFileSync } = require('child_process');
+          const output = String(execFileSync('git', ['branch', '--merged', 'main'], { cwd: REPO, timeout: 5000, windowsHide: true }));
+          for (const line of output.split('\n')) {
+            const branch = line.replace(/^\*?\s*/, '').trim();
+            if (branch) mergedBranches.add(branch);
+          }
+        } catch { /* git not available or failed; staleness will still work by newer-run check */ }
+        return json(res, { items: inboxItems(rawRuns, Date.now(), mergedBranches) });
       }
       if (p === '/api/file' && m === 'GET') {
         // gate links carry absolute {{home}} paths; resolveDocPath maps those inside HQ to docs/… and refuses the rest

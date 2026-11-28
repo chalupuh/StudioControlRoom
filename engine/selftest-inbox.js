@@ -16,8 +16,8 @@ const run = (overrides) => ({
   gates: {},
   history: [],
   status: 'waiting-gate',
-  created: NOW - 3600000, // 1 h ago
-  updated: NOW - 3600000,
+  created: new Date(NOW - 3600000).toISOString(), // production run shape
+  updated: new Date(NOW - 3600000).toISOString(),
   blockedReason: null,
   reworks: {},
   reworkRecords: [],
@@ -26,7 +26,7 @@ const run = (overrides) => ({
 
 // ── titleFromSlug ──
 {
-  check(titleFromSlug('lane-k-routing') === 'Lane k routing', 'titleFromSlug formats slug');
+  check(titleFromSlug('lane-k-routing') === 'Lane K: routing', 'titleFromSlug formats lane slug');
   check(titleFromSlug('my-app-auth') === 'My app auth', 'titleFromSlug capitalises first word');
   check(titleFromSlug(null) === 'Untitled', 'titleFromSlug null → Untitled');
   check(titleFromSlug('') === 'Untitled', 'titleFromSlug empty → Untitled');
@@ -44,7 +44,7 @@ const run = (overrides) => ({
   const items = inboxItems([gateRun], NOW);
   check(items.length === 1, 'gate run produces one inbox item');
   check(items[0].kind === 'gate', 'kind is "gate"');
-  check(items[0].title === 'Lane k routing', 'title derived from slug');
+  check(items[0].title === 'Lane K: routing', 'title derived from slug');
   check(items[0].why === 'Ready for your approval: Security audit', 'why contains gate title');
   check(items[0].recommendation === 'Review and approve', 'gate recommendation');
   check(items[0].actions.length === 1, 'gate has one action');
@@ -69,7 +69,7 @@ const run = (overrides) => ({
   check(items.length === 1, 'blocked run produces one inbox item');
   check(items[0].kind === 'blocked', 'kind is "blocked"');
   check(items[0].stale === false, 'fresh blocked run is not stale');
-  check(items[0].recommendation === 'Let Claude take it', 'blocked recommendation');
+  check(items[0].recommendation === 'Let Claude take it (Sonnet fixes the remaining findings, then resume)', 'blocked recommendation');
   check(items[0].why.includes('Stuck after 3 fix rounds'), 'why mentions 3 fix rounds');
   check(items[0].why.includes('qa-review'), 'why mentions stage name');
 }

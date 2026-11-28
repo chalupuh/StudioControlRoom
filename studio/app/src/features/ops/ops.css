@@ -40,11 +40,18 @@
 .inbox-list { display: grid; gap: 12px; }
 .inbox-item { border: 1px solid var(--line2); border-radius: 12px; padding: 12px; background: var(--bg2); display: grid; gap: 8px; }
 .inbox-item.blocked { border-color: var(--blocked); }
+.inbox-item.stale { border-color: var(--faint); }
 .inbox-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .chip { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; font-weight: 700; padding: 2px 8px; border-radius: 99px; }
 .chip.gate { background: color-mix(in srgb, var(--owner) 20%, transparent); color: var(--owner); }
 .chip.blocked { background: color-mix(in srgb, var(--blocked) 20%, transparent); color: var(--blocked); }
+.chip.stale { background: color-mix(in srgb, var(--faint) 20%, transparent); color: var(--muted); }
 .reason { color: var(--blocked); }
+.recommendation { color: var(--owner); font-weight: 600; }
+.inbox-raw, .old-runs { display: grid; gap: 8px; }
+.inbox-raw > summary, .old-runs > summary { color: var(--working); cursor: pointer; font-size: 13px; font-weight: 600; }
+.old-runs { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.inbox-details { display: grid; gap: 8px; padding-top: 4px; }
 .problems { display: grid; gap: 6px; font-size: 13px; }
 .problems ul { margin: 4px 0 0 18px; padding: 0; color: var(--muted); }
 .files { display: flex; flex-wrap: wrap; gap: 4px 14px; }
@@ -132,4 +139,7 @@
   .ops-card { padding: 12px; }
   .run-meta { margin-left: 0; }
   .btn { flex: 1 1 auto; }
+  .inbox-item { padding: 12px; }
+  .inbox-h { align-items: flex-start; }
+  .inbox-h h3 { flex-basis: 100%; }
 }

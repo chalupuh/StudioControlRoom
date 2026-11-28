@@ -9,7 +9,7 @@ export type Team = 'owner' | 'eng' | 'rd' | 'creative';
 /** One line of .studio/events.jsonl. `type` decides which other fields exist. */
 export interface StudioEvent {
   ts: number;
-  type: 'start' | 'done' | 'progress' | 'tool' | 'checkpoint' | 'paused' | 'resumed' | 'resumed-agent' | 'gate' | 'usage';
+  type: 'start' | 'done' | 'progress' | 'tool' | 'checkpoint' | 'paused' | 'resumed' | 'resumed-agent' | 'gate' | 'usage' | 'handoff';
   agent: string;            // agent id, e.g. 'mobile-dev', 'manager', 'owner'
   task?: string; message?: string; next?: string;
   pct?: number; status?: Status;
@@ -65,6 +65,19 @@ export interface Gpu {
   comfy: { up: boolean; queueRunning: number; queuePending: number };
 }
 
+/** Inbox item produced by the backend's inboxItems() — merged with RunSummary in the UI. */
+export interface InboxItem {
+  runId: string;
+  /** `decision` is reserved by the binding contract; this sprint emits gate or blocked. */
+  kind: 'gate' | 'blocked' | 'decision';
+  title: string;
+  why: string;
+  recommendation: string;
+  since: number;
+  stale: boolean;
+  actions: { type: string; label: string }[];
+}
+
 /** GET /api/state: one snapshot of everything. */
 export interface StudioState {
   events: StudioEvent[];            // last 500
@@ -84,20 +97,35 @@ export interface StudioState {
 // POST /api/control               {action:'pause'|'resume', team?:'eng'|'rd'|'creative'} -> Control
 // POST /api/gates/:runId          {decision:'approve'|'reject', note?:string} -> {ok:true} (engine continues in background)
 // POST /api/runs/:runId/resume    -> {ok:true}
+// GET  /api/inbox                 -> {items: InboxItem[]}
+// POST /api/runs/:runId/close     {note?:string} -> {ok:true}
+// POST /api/runs/:runId/hand-to-claude -> {ok:true} (records one manager handoff)
 // GET  /api/file?path=<repo-relative .md>  -> text/plain (only docs/**, .studio/checkpoints/** ; for gate review)
 // GET  /portraits/<file>          -> image
 // POST /api/shutdown             -> {ok, message}  one-shot Game mode (agents checkpoint, Ollama + ComfyUI + server stop)
 // GET  /v1                        -> legacy dashboard.html
+
+async function postJson<T>(url: string, body?: unknown): Promise<T> {
+  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const result = await response.json().catch(() => ({} as { error?: string }));
+  if (!response.ok) throw new Error(result.error || response.statusText);
+  return result as T;
+}
 
 export const api = {
   state: (): Promise<StudioState> => fetch('/api/state').then((r) => r.json()),
   usage: (): Promise<Usage> => fetch('/api/usage').then((r) => r.json()),
   gpu: (): Promise<Gpu> => fetch('/api/gpu').then((r) => r.json()),
   file: (p: string): Promise<string> => fetch('/api/file?path=' + encodeURIComponent(p)).then((r) => r.text()),
-  control: (action: 'pause' | 'resume', team?: string): Promise<Control> =>
-    fetch('/api/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, team }) }).then((r) => r.json()),
+  control: (action: 'pause' | 'resume', team?: string): Promise<Control> => postJson('/api/control', { action, team }),
   gate: (runId: string, decision: 'approve' | 'reject', note = '') =>
-    fetch('/api/gates/' + encodeURIComponent(runId), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision, note }) }).then((r) => r.json()),
-  shutdown: (): Promise<{ ok: boolean; message: string }> => fetch('/api/shutdown', { method: 'POST' }).then((r) => r.json()),
-  resume: (runId: string) => fetch('/api/runs/' + encodeURIComponent(runId) + '/resume', { method: 'POST' }).then((r) => r.json()),
+    postJson('/api/gates/' + encodeURIComponent(runId), { decision, note }),
+  shutdown: (): Promise<{ ok: boolean; message: string }> => postJson('/api/shutdown', {}),
+  resume: (runId: string) => postJson('/api/runs/' + encodeURIComponent(runId) + '/resume', {}),
+  inbox: (): Promise<{ items: InboxItem[] }> => fetch('/api/inbox').then((r) => r.json()),
+  close: (runId: string, note = '') =>
+    postJson('/api/runs/' + encodeURIComponent(runId) + '/close', { note }),
+  /** Creates a manager hand-off note; it deliberately does not start a model run. */
+  handToClaude: (runId: string) =>
+    postJson('/api/runs/' + encodeURIComponent(runId) + '/hand-to-claude', {}),
 };

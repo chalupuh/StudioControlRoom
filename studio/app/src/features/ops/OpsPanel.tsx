@@ -2,9 +2,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { useStudio } from '../../store';
-import { api, type Gpu, type RunSummary, type Usage } from '../../api';
+import { api, type Gpu, type InboxItem, type RunSummary, type Usage } from '../../api';
 import { renderMarkdown } from './markdown';
-import { budgetLevel, fmtDuration, fmtTokens, isCloudTier, isEscalation, needsOwner, providerRows } from './format';
+import { budgetLevel, fmtDuration, fmtTokens, isCloudTier, isEscalation, providerRows } from './format';
 import './ops.css';
 
 type Studio = ReturnType<typeof useStudio>;
@@ -21,6 +21,11 @@ function usePoll<T>(fn: () => Promise<T>, ms: number, visibleOnly = false) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const refetch = useCallback(async () => {
+    try { const d = await fn(); setData(d); setError(null); }
+    catch (e) { setError(errMsg(e)); }
+    finally { setLoading(false); }
+  }, [fn]);
   useEffect(() => {
     let stop = false;
     const tick = async () => {
@@ -35,7 +40,7 @@ function usePoll<T>(fn: () => Promise<T>, ms: number, visibleOnly = false) {
     if (visibleOnly) document.addEventListener('visibilitychange', vis);
     return () => { stop = true; clearInterval(t); document.removeEventListener('visibilitychange', vis); };
   }, [ms, visibleOnly]);
-  return { data, error, loading };
+  return { data, error, loading, refetch };
 }
 
 function Card({ title, id, children, className = '', aside }: { title: string; id: string; children: ReactNode; className?: string; aside?: ReactNode }) {
@@ -164,19 +169,73 @@ function BlockedItem({ run, now, onDone }: { run: RunSummary; now: number; onDon
   );
 }
 
+function InboxDetails({ run }: { run?: RunSummary }) {
+  const [file, setFile] = useState<string | null>(null);
+  if (!run) return <p className="ops-muted">Raw run details are unavailable.</p>;
+  const failed = run.attempts.filter((attempt) => !attempt.ok && attempt.problems?.length);
+  return <div className="inbox-details">
+    {run.gate && run.gate.show.length > 0 && <ul className="files" aria-label="Files to review">{run.gate.show.map((path) => <li key={path}>
+      <button type="button" className="link" aria-expanded={file === path} onClick={() => setFile(file === path ? null : path)}>{path}</button>
+    </li>)}</ul>}
+    {file && <FileViewer path={file} />}
+    {run.blockedReason && <p className="reason">{run.blockedReason}</p>}
+    {failed.length > 0 && <ul className="problems" aria-label="Failed attempts">{failed.map((attempt, index) => <li key={index}>
+      <strong>{attempt.stage}</strong> {attempt.agent && <span className="ops-muted">{attempt.agent}</span>} <TierBadge tier={attempt.tier} />
+      <ul>{attempt.problems!.map((problem, problemIndex) => <li key={problemIndex}>{problem}</li>)}</ul>
+    </li>)}</ul>}
+  </div>;
+}
+
+function InboxItemCard({ item, run, now, onDone }: { item: InboxItem; run?: RunSummary; now: number; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  const [confirming, setConfirming] = useState<'reject' | 'close' | null>(null);
+  const isStale = item.stale === true;
+  const isGate = item.kind === 'gate' && !isStale;
+  const chip = isStale ? 'Stale' : isGate ? 'Needs approval' : 'Stuck';
+  const action = async (type: 'approve' | 'reject' | 'hand-to-claude' | 'close') => {
+    setBusy(true); setError(null);
+    try {
+      if (type === 'approve' || type === 'reject') await api.gate(item.runId, type, note.trim());
+      else if (type === 'hand-to-claude') await api.handToClaude(item.runId);
+      else await api.close(item.runId, note.trim());
+      setMessage(type === 'hand-to-claude' ? 'Manager hand-off requested.' : type === 'close' ? 'Close requested.' : type === 'approve' ? 'Approved.' : 'Rejected.');
+      onDone();
+    } catch (cause) { setError(errMsg(cause)); } finally { setBusy(false); }
+  };
+  const noteId = `inbox-note-${item.runId}`;
+  return <li className={'inbox-item ' + (isStale ? 'stale' : isGate ? 'gate' : 'blocked')}>
+    <div className="inbox-h"><h3><strong>{item.title}</strong></h3><span className={'chip ' + (isStale ? 'stale' : isGate ? 'gate' : 'blocked')}>{chip}</span><span className="ops-muted">{fmtDuration(now - item.since)} ago</span></div>
+    <p>{item.why}</p><p className="recommendation">{item.recommendation}</p>
+    {run?.gate && isGate && run.gate.show.length > 0 && <ul className="files" aria-label="Files to review">{run.gate.show.map((path) => <li key={path}><a href={'/api/file?path=' + encodeURIComponent(path)} target="_blank" rel="noreferrer">{path}</a></li>)}</ul>}
+    {!message && <label className="note" htmlFor={noteId}>Note (optional)<textarea id={noteId} rows={2} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Reason or instructions" /></label>}
+    {message ? <p className="ops-sent" role="status">{message}</p> : <div className="actions">
+      {isGate && <><button type="button" className="btn ok" disabled={busy} onClick={() => action('approve')}>Approve</button>{confirming === 'reject' ? <span className="confirm"><span>Reject this gate?</span><button type="button" className="btn danger" disabled={busy} onClick={() => action('reject')}>Yes, reject</button><button type="button" className="btn" disabled={busy} onClick={() => setConfirming(null)}>Cancel</button></span> : <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirming('reject')}>Reject</button>}</>}
+      {!isGate && !isStale && <button type="button" className="btn ok" disabled={busy} onClick={() => action('hand-to-claude')}>Hand to Claude</button>}
+      {!isGate && (confirming === 'close' ? <span className="confirm"><span>Close this run?</span><button type="button" className="btn danger" disabled={busy} onClick={() => action('close')}>Yes, close</button><button type="button" className="btn" disabled={busy} onClick={() => setConfirming(null)}>Cancel</button></span> : <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirming('close')}>Close</button>)}
+    </div>}
+    <details className="inbox-raw"><summary>Details</summary><InboxDetails run={run} /></details>
+    {error && <p className="ops-error" role="alert">Failed: {error}</p>}
+  </li>;
+}
+
+export function InboxContent({ items, runs, now, onDone }: { items: InboxItem[]; runs: RunSummary[]; now: number; onDone: () => void }) {
+  const current = items.filter((item) => !item.stale);
+  const stale = items.filter((item) => item.stale);
+  return <Card title="Owner Inbox" id="ops-inbox" className="inbox" aside={current.length > 0 ? <b className="badge">{current.length}</b> : null}>
+    {items.length === 0 ? <p className="ops-empty">Nothing needs you right now.</p> : <>
+      {current.length > 0 && <ul className="inbox-list">{current.map((item) => <InboxItemCard key={item.runId} item={item} run={runs.find((run) => run.id === item.runId)} now={now} onDone={onDone} />)}</ul>}
+      {stale.length > 0 && <details className="old-runs"><summary>Old runs ({stale.length})</summary><ul className="inbox-list">{stale.map((item) => <InboxItemCard key={item.runId} item={item} run={runs.find((run) => run.id === item.runId)} now={now} onDone={onDone} />)}</ul></details>}
+    </>}
+  </Card>;
+}
+
 function Inbox({ runs, now, refetch }: { runs: RunSummary[]; now: number; refetch: () => void }) {
-  const items = runs.filter(needsOwner);
-  return (
-    <Card title="Owner Inbox" id="ops-inbox" className="inbox" aside={items.length > 0 ? <b className="badge">{items.length}</b> : null}>
-      {items.length === 0 ? <p className="ops-empty">Nothing needs you right now.</p> : (
-        <ul className="inbox-list">
-          {items.map((r) => r.status === 'waiting-gate' && r.gate
-            ? <GateItem key={r.id} run={r} now={now} onDone={refetch} />
-            : <BlockedItem key={r.id} run={r} now={now} onDone={refetch} />)}
-        </ul>
-      )}
-    </Card>
-  );
+  const { data, error, loading, refetch: refetchInbox } = usePoll(api.inbox, 10_000, true);
+  if (!data) return <Card title="Owner Inbox" id="ops-inbox" className="inbox">{error ? <ErrorLine msg={error} /> : loading ? <p className="ops-muted">Loading inbox…</p> : null}</Card>;
+  return <InboxContent items={data.items} runs={runs} now={now} onDone={() => { refetch(); void refetchInbox(); }} />;
 }
 
 // ---------------------------------------------------------------- Runs board

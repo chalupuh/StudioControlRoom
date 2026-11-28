@@ -738,6 +738,10 @@ function handleRework(run, stage, vars, res, t0) {
   if (n >= max || target < 0) {
     run.status = 'blocked';
     run.blockedReason = target < 0 ? `${stage.id} FAIL but no '${rw.to}' stage to rework` : `QA/review failed ${max} rework rounds`;
+    // Persist the failing findings and report path so the inbox can display them (B-4)
+    const blockedFindings = extractFindings(txt).filter((f) => !f.fixed).slice(0, 5);
+    run.blockedFindings = blockedFindings;
+    run.blockedReport = toSlash(kept);
     save(run);
     ev({ type: 'gate', agent: 'owner', run: run.id, message: `Blocked: ${stage.id}. ${run.blockedReason}.` });
     console.log(`\n⛔ BLOCKED at ${stage.id}: ${run.blockedReason}. Last report: ${kept}`);
